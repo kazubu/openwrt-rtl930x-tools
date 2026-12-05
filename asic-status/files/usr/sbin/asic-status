@@ -344,8 +344,8 @@ const RESOURCES = {
 };
 
 const ACL_USES = {
-	ipv4:  'ACL rows for IPv4 and L2 rules',
-	ipv6:  'ACL rows for IPv6 rules (2 for source and destination)',
+	ipv4:  'ACL rows for rules without IPv6 addresses',
+	ipv6:  'ACL rows for rules with IPv6 addresses (2 with both)',
 	other: 'ACL rows, other blocks',
 	'-':   'ACL rows'
 };
