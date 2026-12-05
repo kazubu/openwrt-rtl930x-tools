@@ -45,5 +45,8 @@ Every build on `main` also replaces the files of the
 so the newest images are always at the same addresses.
 
 It runs when the package, the configuration or the workflow changes here,
-and from the Actions tab ("Run workflow"). A push to the OpenWrt tree does
-not start it.
+and from the Actions tab ("Run workflow"). A push to the OpenWrt tree cannot
+start it, so it also runs every six hours and builds if the branch has moved
+since the build in the `latest` release (`sources.txt` there says what that
+was built from). GitHub stops scheduled runs in a repository with no activity
+for 60 days; a run started by hand brings them back.

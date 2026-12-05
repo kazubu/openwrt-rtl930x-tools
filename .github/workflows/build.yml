@@ -18,20 +18,57 @@ on:
       - asic-status/**
       - config/**
       - .github/workflows/build.yml
+  # A push to the OpenWrt tree cannot start a workflow here, so look every six
+  # hours whether its branch has moved since the last build
+  schedule:
+    - cron: '23 */6 * * *'
 
 env:
   OPENWRT_REPO: ${{ inputs.openwrt_repo || 'kazubu/openwrt' }}
   OPENWRT_REF: ${{ inputs.openwrt_ref || 'rtl930x-acl-l3-host-offload' }}
 
+# A newer push replaces a build under way. The scheduled look does not: it
+# waits for that build, and then finds its result.
 concurrency:
   group: build-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'schedule' }}
 
 permissions:
   contents: write  # the "latest" release and its tag
 
 jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      build: ${{ steps.check.outputs.build }}
+    steps:
+      - name: See whether there is anything new to build
+        id: check
+        run: |
+          if [ "$GITHUB_EVENT_NAME" != schedule ]; then
+            echo "Started by $GITHUB_EVENT_NAME: building" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # What the "latest" release was built from, as the build recorded it
+          built=$(curl -sfL "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/latest/sources.txt" |
+                  sed -n 's/^openwrt=//p')
+          head=$(git ls-remote "$GITHUB_SERVER_URL/$OPENWRT_REPO" "$OPENWRT_REF" | head -n1 | cut -f1)
+          echo "built from: ${built:-unknown}, $OPENWRT_REF is at: ${head:-unknown}"
+
+          if [ -n "$head" ] && [ "$head" = "$built" ]; then
+            echo "\`$OPENWRT_REPO\` \`$OPENWRT_REF\` is still at \`$head\`: nothing to build" >> "$GITHUB_STEP_SUMMARY"
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "\`$OPENWRT_REPO\` \`$OPENWRT_REF\` moved from \`${built:-unknown}\` to \`${head:-unknown}\`: building" >> "$GITHUB_STEP_SUMMARY"
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+
   build:
+    needs: check
+    if: needs.check.outputs.build == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 300
     steps:
@@ -124,6 +161,13 @@ jobs:
           cp -v config.buildinfo feeds.buildinfo version.buildinfo profiles.json "$GITHUB_WORKSPACE/out/" || true
           find "$GITHUB_WORKSPACE/openwrt/bin" -name 'asic-status*' -exec cp -v {} "$GITHUB_WORKSPACE/out/" \;
           cd "$GITHUB_WORKSPACE/out"
+          # What the scheduled run compares the OpenWrt branch with
+          {
+            echo "openwrt=$(git -C ../openwrt rev-parse HEAD)"
+            echo "openwrt_repo=$OPENWRT_REPO"
+            echo "openwrt_ref=$OPENWRT_REF"
+            echo "tools=$(git -C ../tools rev-parse HEAD)"
+          } > sources.txt
           sha256sum * > sha256sums
           {
             echo "### Firmware"
