@@ -40,6 +40,10 @@ given when the workflow is started by hand), configured from
 `config/rtl930x.config`, with `asic-status` built in. The sysupgrade and
 initramfs images are attached to the run as an artifact.
 
+Every build on `main` also replaces the files of the
+[`latest` release](https://github.com/kazubu/openwrt-rtl930x-tools/releases/tag/latest),
+so the newest images are always at the same addresses.
+
 It runs when the package, the configuration or the workflow changes here,
 and from the Actions tab ("Run workflow"). A push to the OpenWrt tree does
 not start it.

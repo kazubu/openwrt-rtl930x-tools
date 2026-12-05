@@ -28,7 +28,7 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  contents: read
+  contents: write  # the "latest" release and its tag
 
 jobs:
   build:
@@ -139,3 +139,41 @@ jobs:
           name: openwrt-rtl930x-${{ steps.src.outputs.openwrt }}-${{ steps.src.outputs.tools }}
           path: out/
           if-no-files-found: error
+
+      # One release that always holds the last build, so that the images have
+      # addresses that do not change. Its tag moves to the commit built from.
+      - name: Update the "latest" release
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          {
+            echo "Built $(date -u '+%Y-%m-%d %H:%M UTC') by [run ${{ github.run_number }}](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})."
+            echo
+            echo "- OpenWrt: [\`$OPENWRT_REPO\`](${{ github.server_url }}/$OPENWRT_REPO/commits/${{ steps.src.outputs.openwrt }}) @ \`${{ steps.src.outputs.openwrt }}\` (\`$OPENWRT_REF\`)"
+            echo "- Tools: \`${{ steps.src.outputs.tools }}\`"
+            echo
+            echo "Images for the XikeStor SKS8300-8X and SKS8310-8X. Replaced by every build."
+            echo
+            echo '```'
+            cat out/sha256sums
+            echo '```'
+          } > notes.md
+
+          if gh api "repos/$GH_REPO/git/ref/tags/latest" >/dev/null 2>&1; then
+            gh api -X PATCH "repos/$GH_REPO/git/refs/tags/latest" -f sha="$GITHUB_SHA" -F force=true >/dev/null
+          else
+            gh api -X POST "repos/$GH_REPO/git/refs" -f ref=refs/tags/latest -f sha="$GITHUB_SHA" >/dev/null
+          fi
+
+          if gh release view latest >/dev/null 2>&1; then
+            # The new files first, under the names they had; then what is left of the old
+            gh release upload latest out/* --clobber
+            gh release view latest --json assets -q '.assets[].name' | while read -r name; do
+              [ -e "out/$name" ] || gh release delete-asset latest "$name" -y
+            done
+            gh release edit latest --title "Latest build" --notes-file notes.md --latest
+          else
+            gh release create latest out/* --title "Latest build" --notes-file notes.md --latest
+          fi
