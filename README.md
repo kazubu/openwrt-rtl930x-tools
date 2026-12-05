@@ -30,3 +30,16 @@ or add this repository as a feed:
     echo 'src-git rtl930x_tools https://github.com/kazubu/openwrt-rtl930x-tools.git' >> feeds.conf
     ./scripts/feeds update rtl930x_tools
     ./scripts/feeds install asic-status
+
+## Firmware builds
+
+`.github/workflows/build.yml` builds OpenWrt images for the XikeStor
+SKS8300-8X and SKS8310-8X on GitHub Actions: the tree with the driver work
+(`kazubu/openwrt`, branch `rtl930x-acl-l3-host-offload` unless another is
+given when the workflow is started by hand), configured from
+`config/rtl930x.config`, with `asic-status` built in. The sysupgrade and
+initramfs images are attached to the run as an artifact.
+
+It runs when the package, the configuration or the workflow changes here,
+and from the Actions tab ("Run workflow"). A push to the OpenWrt tree does
+not start it.
