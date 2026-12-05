@@ -1,0 +1,14 @@
+{
+	"admin/status/asic": {
+		"title": "Switch ASIC",
+		"order": 8,
+		"action": {
+			"type": "view",
+			"path": "status/asic"
+		},
+		"depends": {
+			"acl": [ "luci-app-asic-status" ],
+			"fs": { "/usr/sbin/asic-status": "executable" }
+		}
+	}
+}

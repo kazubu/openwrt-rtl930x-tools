@@ -1,0 +1,498 @@
+#!/usr/bin/ucode
+// Show the state of the Realtek Otto switch ASIC from the driver's debugfs.
+'use strict';
+
+import * as fs from 'fs';
+
+const DBG = '/sys/kernel/debug';
+const PATHS = {
+	routes:   DBG + '/realtek_otto_l3/routes',
+	nexthops: DBG + '/realtek_otto_l3/nexthops',
+	macs:     DBG + '/realtek_otto_l3/router_macs',
+	clear:    DBG + '/realtek_otto_l3/clear_route_hits',
+	fdb:      DBG + '/realtek_otto_fdb/fdb',
+	vlans:    DBG + '/rtl838x/vlan_table',
+	drops:    DBG + '/realtek_otto_stats/drop_counters',
+	acl:      DBG + '/realtek_otto_acl/rules'
+};
+
+const TITLES = {
+	routes:   'L3 routes',
+	nexthops: 'L3 next hops',
+	macs:     'Router MACs',
+	fdb:      'L2 forwarding table',
+	vlans:    'VLAN table',
+	drops:    'Drop counters',
+	acl:      'ACL rules'
+};
+
+let ports = null;
+
+function words(s) {
+	return filter(split(trim(s), /[ \t]+/), w => length(w) > 0);
+}
+
+function readlines(path) {
+	let d = fs.readfile(path);
+
+	if (d == null)
+		return null;
+
+	return filter(split(d, '\n'), l => length(trim(l)) > 0);
+}
+
+function unavailable(name) {
+	return { title: TITLES[name], error: 'not available (' + PATHS[name] + ')' };
+}
+
+function portname(n) {
+	if (ports == null) {
+		ports = {};
+
+		for (let p in (fs.glob('/sys/class/net/*/phys_port_name') ?? [])) {
+			let m = match(trim(fs.readfile(p) ?? ''), /^p([0-9]+)$/);
+
+			if (m)
+				ports[m[1]] = split(p, '/')[4];
+		}
+
+		// the CPU port has no netdev: it is the DT port node with an "ethernet" phandle
+		for (let dev in values(ports)) {
+			let node = fs.realpath('/sys/class/net/' + dev + '/of_node');
+
+			if (!node)
+				continue;
+
+			for (let p in (fs.glob(fs.dirname(node) + '/*/ethernet') ?? [])) {
+				let reg = fs.readfile(fs.dirname(p) + '/reg');
+
+				if (length(reg) == 4)
+					ports['' + ((ord(reg, 0) << 24) | (ord(reg, 1) << 16) | (ord(reg, 2) << 8) | ord(reg, 3))] = 'cpu';
+			}
+
+			break;
+		}
+	}
+
+	return ports['' + n] ?? ('p' + n);
+}
+
+function is_num(s) {
+	return match(s, /^[0-9]+$/) != null;
+}
+
+function pad(row, n) {
+	while (length(row) < n)
+		push(row, '-');
+
+	return row;
+}
+
+function get_routes() {
+	let l = readlines(PATHS.routes);
+
+	if (l == null)
+		return unavailable('routes');
+
+	let cols = words(l[0]);
+	let rows = [];
+
+	for (let i = 1; i < length(l); i++)
+		push(rows, pad(words(l[i]), length(cols)));
+
+	return { title: TITLES.routes, cols, rows };
+}
+
+function get_nexthops() {
+	let l = readlines(PATHS.nexthops);
+
+	if (l == null)
+		return unavailable('nexthops');
+
+	let cols = words(l[0]);
+	let c_port = index(cols, 'PORT'), c_trk = index(cols, 'TRK');
+	let rows = [];
+
+	for (let i = 1; i < length(l); i++) {
+		let r = pad(words(l[i]), length(cols));
+
+		if (c_port >= 0 && is_num(r[c_port]))
+			r[c_port] = (c_trk >= 0 && r[c_trk] == '1') ? 'trunk' + r[c_port] : portname(r[c_port]);
+
+		push(rows, r);
+	}
+
+	return { title: TITLES.nexthops, cols, rows };
+}
+
+function get_macs() {
+	let l = readlines(PATHS.macs);
+
+	if (l == null)
+		return unavailable('macs');
+
+	let cols = [ 'IDX' ];
+	let rows = [];
+
+	for (let line in l) {
+		let w = words(line);
+		let row = [ w[1] ];
+		let seen = [ 'IDX' ];
+
+		for (let i = 2; i < length(w); i += 2) {
+			if (w[i] == 'raw') {
+				push(seen, 'RAW');
+				push(row, join(' ', slice(w, i + 1)));
+				break;
+			}
+
+			push(seen, uc(w[i]));
+			push(row, w[i + 1] ?? '-');
+		}
+
+		if (length(seen) > length(cols))
+			cols = seen;
+
+		push(rows, row);
+	}
+
+	for (let r in rows)
+		pad(r, length(cols));
+
+	return { title: TITLES.macs, cols, rows };
+}
+
+function get_fdb() {
+	let d = fs.readfile(PATHS.fdb);
+
+	if (d == null)
+		return unavailable('fdb');
+
+	const valued = [ 'mac', 'vid', 'rvid', 'port', 'age', 'gip', 'sip', 'trunk', 'index' ];
+	let cols = [ 'LOCATION', 'TYPE', 'ADDRESS', 'VID', 'RVID', 'PORT', 'AGE', 'FLAGS' ];
+	let rows = [];
+	let e = null;
+
+	function flush() {
+		if (e == null)
+			return;
+
+		let addr = e.mac ?? (e.gip != null ? e.gip + (e.sip != null ? ' sip ' + e.sip : '') : '-');
+		let port = '-';
+
+		if (e.trunk != null)
+			port = 'trunk' + e.trunk;
+		else if (e.port != null)
+			port = portname(e.port);
+		else if (e.ports != null)
+			port = join(',', map(e.ports, portname));
+
+		push(rows, [ e.loc, e.type, addr, e.vid ?? '-', e.rvid ?? '-', port, e.age ?? '-',
+		             length(e.flags) ? join(' ', e.flags) : '-' ]);
+		e = null;
+	}
+
+	for (let line in split(d, '\n')) {
+		if (!length(trim(line)))
+			continue;
+
+		let w = words(line);
+
+		if (substr(line, 0, 1) != ' ') {
+			flush();
+
+			if (w[0] == 'Hash')
+				e = { loc: 'hash ' + w[3] + '/' + w[5], type: w[6] ?? '-', flags: [] };
+			else if (w[0] == 'CAM')
+				e = { loc: 'cam ' + w[2], type: w[3] ?? '-', flags: [] };
+			else
+				e = { loc: line, type: '-', flags: [] };
+
+			continue;
+		}
+
+		if (e == null)
+			continue;
+
+		for (let i = 0; i < length(w); i++) {
+			if (w[i] == 'ports') {
+				e.ports = slice(w, i + 1);
+				break;
+			}
+			else if (w[i] == 'route_id') {
+				push(e.flags, 'route_id=' + w[++i]);
+			}
+			else if (substr(w[i], -1) == ':') {
+				push(e.flags, w[i] + w[++i]);
+			}
+			else if (index(valued, w[i]) >= 0 && e[w[i]] == null) {
+				e[w[i]] = w[i + 1];
+				i++;
+			}
+			else {
+				push(e.flags, w[i]);
+			}
+		}
+	}
+
+	flush();
+
+	return { title: TITLES.fdb, cols, rows };
+}
+
+function get_vlans() {
+	let l = readlines(PATHS.vlans);
+
+	if (l == null)
+		return unavailable('vlans');
+
+	let rows = [];
+
+	for (let line in l) {
+		let m = match(line, /^([0-9]+): ([0-9]+) \|(.*)$/);
+
+		if (!m)
+			continue;
+
+		let untagged = [], tagged = [];
+
+		for (let p in words(m[3])) {
+			if (substr(p, -1) == 't')
+				push(tagged, portname(substr(p, 0, length(p) - 1)));
+			else
+				push(untagged, portname(p));
+		}
+
+		push(rows, [ m[1], m[2], length(untagged) ? join(' ', untagged) : '-',
+		             length(tagged) ? join(' ', tagged) : '-' ]);
+	}
+
+	return { title: TITLES.vlans, cols: [ 'VID', 'PROFILE', 'UNTAGGED', 'TAGGED' ], rows };
+}
+
+function get_drops() {
+	let l = readlines(PATHS.drops);
+
+	if (l == null)
+		return unavailable('drops');
+
+	let rows = [];
+
+	for (let line in l) {
+		let m = match(line, /^([^:]+): *([0-9]+)/);
+
+		if (m)
+			push(rows, [ m[1], m[2] ]);
+	}
+
+	return { title: TITLES.drops, cols: [ 'REASON', 'PACKETS' ], rows };
+}
+
+// The driver prints one rule a line, in the order the hardware matches them
+function get_acl() {
+	let l = readlines(PATHS.acl);
+
+	if (l == null)
+		return unavailable('acl');
+
+	let cols = words(l[0]);
+	let c_port = index(cols, 'PORT'), c_act = index(cols, 'ACTION');
+	let rows = [];
+
+	for (let i = 1; i < length(l); i++) {
+		let r = pad(words(l[i]), length(cols));
+
+		if (c_port >= 0 && is_num(r[c_port]))
+			r[c_port] = portname(r[c_port]);
+
+		let m = (c_act >= 0) ? match(r[c_act], /^(redirect|copy):([0-9]+)$/) : null;
+
+		if (m)
+			r[c_act] = m[1] + ':' + portname(m[2]);
+
+		push(rows, r);
+	}
+
+	return { title: TITLES.acl, cols, rows };
+}
+
+const GETTERS = {
+	routes: get_routes, nexthops: get_nexthops, macs: get_macs,
+	fdb: get_fdb, vlans: get_vlans, drops: get_drops, acl: get_acl
+};
+
+function show(sec, note) {
+	printf('== %s%s ==\n', sec.title, note ? ' (' + note + ')' : '');
+
+	if (sec.error) {
+		printf('%s\n\n', sec.error);
+		return;
+	}
+
+	if (!length(sec.rows)) {
+		print('(no entries)\n\n');
+		return;
+	}
+
+	let width = map(sec.cols, c => length(c));
+
+	for (let r in sec.rows)
+		for (let i = 0; i < length(r); i++)
+			if (length(r[i]) > (width[i] ?? 0))
+				width[i] = length(r[i]);
+
+	for (let r in [ sec.cols, ...sec.rows ]) {
+		let out = [];
+
+		for (let i = 0; i < length(r); i++)
+			push(out, i == length(r) - 1 ? r[i] : sprintf('%-' + width[i] + 's', r[i]));
+
+		print(join('  ', out), '\n');
+	}
+
+	print('\n');
+}
+
+function col_filter(sec, col, fn) {
+	if (sec.error)
+		return sec;
+
+	let c = index(sec.cols, col);
+
+	if (c >= 0)
+		sec.rows = filter(sec.rows, r => fn(r[c]));
+
+	return sec;
+}
+
+function clear_hits() {
+	let f = fs.open(PATHS.clear, 'w');
+
+	if (!f || f.write('1\n') == null) {
+		warn('cannot write ' + PATHS.clear + ': ' + fs.error() + '\n');
+		return 1;
+	}
+
+	f.close();
+
+	return 0;
+}
+
+function usage() {
+	print(
+		'Usage: asic-status [COMMAND] [OPTIONS]\n\n',
+		'  l3               L3 routes, next hops and router MACs (default)\n',
+		'  routes [-4|-6]   L3 host and prefix route tables\n',
+		'  nexthops [-a]    L3 next hops of forwarded routes (-a: all rows)\n',
+		'  macs             router MAC table\n',
+		'  fdb              L2 forwarding table\n',
+		'  vlans            VLAN table\n',
+		'  acl              ACL rules offloaded from tc flower or nftables, in matching order\n',
+		'  drops [-a]       drop counters; reading resets them (-a: also zero ones)\n',
+		'  all              everything except the drop counters\n',
+		'  clear-hits       clear the HIT bit of all L3 routes\n',
+		'  json [SECTION..] sections as JSON (default: routes nexthops macs vlans acl)\n'
+	);
+}
+
+// next hops that a route with action "fwd" points at
+function active_nexthops(sec) {
+	let routes = get_routes();
+
+	if (sec.error || routes.error)
+		return sec;
+
+	let c_act = index(routes.cols, 'ACTION'), c_nh = index(routes.cols, 'NH_ID');
+	let used = {};
+
+	for (let r in routes.rows)
+		if (r[c_act] == 'fwd')
+			used[r[c_nh]] = true;
+
+	return col_filter(sec, 'NH_ID', v => used[v] == true);
+}
+
+let cmd = ARGV[0] ?? 'l3';
+let args = slice(ARGV, 1);
+let all = index(args, '-a') >= 0;
+
+switch (cmd) {
+case 'l3':
+case 'all':
+	show(get_routes());
+	show(active_nexthops(get_nexthops()), 'in use');
+	show(get_macs());
+
+	if (cmd == 'all') {
+		show(get_acl());
+		show(get_vlans());
+		show(get_fdb());
+	}
+
+	break;
+
+case 'routes':
+	if (index(args, '-4') >= 0)
+		show(col_filter(get_routes(), 'TYPE', v => substr(v, 0, 3) == 'ip4'), 'IPv4');
+	else if (index(args, '-6') >= 0)
+		show(col_filter(get_routes(), 'TYPE', v => substr(v, 0, 3) == 'ip6'), 'IPv6');
+	else
+		show(get_routes());
+
+	break;
+
+case 'nexthops':
+	if (all)
+		show(get_nexthops());
+	else
+		show(active_nexthops(get_nexthops()), 'in use');
+
+	break;
+
+case 'macs':
+	show(get_macs());
+	break;
+
+case 'fdb':
+	show(get_fdb());
+	break;
+
+case 'vlans':
+	show(get_vlans());
+	break;
+
+case 'acl':
+	show(get_acl());
+	break;
+
+case 'drops':
+	if (all)
+		show(get_drops());
+	else
+		show(col_filter(get_drops(), 'PACKETS', v => v != '0'), 'non-zero');
+
+	break;
+
+case 'clear-hits':
+	exit(clear_hits());
+
+case 'json':
+	let out = {};
+
+	for (let s in (length(args) ? args : [ 'routes', 'nexthops', 'macs', 'vlans', 'acl' ]))
+		if (GETTERS[s])
+			out[s] = GETTERS[s]();
+
+	printf('%J\n', out);
+	break;
+
+case 'help':
+case '-h':
+case '--help':
+	usage();
+	break;
+
+default:
+	usage();
+	exit(1);
+}

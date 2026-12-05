@@ -1,0 +1,5 @@
+# The OpenWrt tree and what building and flashing it leaves here
+/openwrt/
+/hosttools/
+/tftp/
+*.log
