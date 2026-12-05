@@ -4,7 +4,7 @@
 		"read": {
 			"cgi-io": [ "exec" ],
 			"file": {
-				"/usr/sbin/asic-status json routes nexthops macs vlans acl": [ "exec" ],
+				"/usr/sbin/asic-status json routes nexthops macs vlans acl scale": [ "exec" ],
 				"/usr/sbin/asic-status json fdb": [ "exec" ]
 			}
 		},

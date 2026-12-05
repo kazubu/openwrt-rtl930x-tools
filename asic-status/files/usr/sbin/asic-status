@@ -13,7 +13,10 @@ const PATHS = {
 	fdb:      DBG + '/realtek_otto_fdb/fdb',
 	vlans:    DBG + '/rtl838x/vlan_table',
 	drops:    DBG + '/realtek_otto_stats/drop_counters',
-	acl:      DBG + '/realtek_otto_acl/rules'
+	acl:      DBG + '/realtek_otto_acl/rules',
+	l3use:    DBG + '/realtek_otto_l3/usage',
+	acluse:   DBG + '/realtek_otto_acl/usage',
+	l2use:    DBG + '/realtek_otto_fdb/usage'
 };
 
 const TITLES = {
@@ -23,7 +26,8 @@ const TITLES = {
 	fdb:      'L2 forwarding table',
 	vlans:    'VLAN table',
 	drops:    'Drop counters',
-	acl:      'ACL rules'
+	acl:      'ACL rules',
+	scale:    'Table usage'
 };
 
 let ports = null;
@@ -316,9 +320,115 @@ function get_acl() {
 	return { title: TITLES.acl, cols, rows };
 }
 
+// What the driver's "usage" files call a resource, and what to show for it.
+// Names starting with two spaces are a part of the row above them.
+const RESOURCES = {
+	host_slots:         'L3 host table slots (IPv4 1, IPv6 3 each)',
+	host_routes:        'L3 host routes',
+	host_routes_ipv4:   '  IPv4',
+	host_routes_ipv6:   '  IPv6',
+	prefix_rows:        'L3 prefix table rows (IPv4 1, IPv6 3 each)',
+	prefix_routes_ipv4: '  IPv4 routes',
+	prefix_routes_ipv6: '  IPv6 routes',
+	neigh_routes:       'Neighbour routes (host routes for connected hosts)',
+	neigh_routes_ipv4:  '  IPv4',
+	neigh_routes_ipv6:  '  IPv6',
+	next_hops:          'L3 next hops',
+	egress_interfaces:  'L3 egress interfaces',
+	dmac_entries:       'L3 next hop MACs',
+	switch_macs:        'L3 switch MACs',
+	router_macs:        'Router MACs',
+	host_moves:         'Host entries moved to make room',
+	l2_hash_entries:    'L2 table, hash entries',
+	l2_cam_entries:     'L2 table, CAM entries'
+};
+
+const ACL_USES = {
+	ipv4:  'ACL rows for IPv4 and L2 rules',
+	ipv6:  'ACL rows for IPv6 rules (2 for source and destination)',
+	other: 'ACL rows, other blocks',
+	'-':   'ACL rows'
+};
+
+const SCALE_COLS = [ 'RESOURCE', 'USED', 'SIZE', 'USE%' ];
+
+function scale_row(name, used, size) {
+	let pct = '-';
+
+	if (is_num(size) && +size > 0) {
+		let tenths = int((+used * 1000 + +size / 2) / +size);
+
+		pct = sprintf('%d.%d', tenths / 10, tenths % 10);
+	}
+
+	return [ name, '' + used, '' + size, pct ];
+}
+
+// "RESOURCE USED SIZE" lines of a usage file as rows, null if there is none
+function usage_rows(path) {
+	let l = readlines(path);
+
+	if (l == null)
+		return null;
+
+	let rows = [];
+
+	for (let i = 1; i < length(l); i++) {
+		let w = words(l[i]);
+
+		if (length(w) >= 3)
+			push(rows, scale_row(RESOURCES[w[0]] ?? w[0], w[1], w[2]));
+	}
+
+	return rows;
+}
+
+function get_scale() {
+	let rows = usage_rows(PATHS.l3use) ?? [];
+	let l = readlines(PATHS.acluse);
+
+	if (l != null) {
+		// the blocks made for the same kind of rule are one pool
+		let order = [], used = {}, size = {};
+
+		for (let i = 1; i < length(l); i++) {
+			let w = words(l[i]);
+
+			if (length(w) < 4)
+				continue;
+
+			if (used[w[3]] == null) {
+				push(order, w[3]);
+				used[w[3]] = 0;
+				size[w[3]] = 0;
+			}
+
+			used[w[3]] += +w[1];
+			size[w[3]] += +w[2];
+		}
+
+		for (let u in order)
+			push(rows, scale_row(ACL_USES[u] ?? ('ACL rows, ' + u), used[u], size[u]));
+	}
+
+	let vlans = get_vlans();
+
+	if (!vlans.error)
+		push(rows, scale_row('VLANs', length(vlans.rows), 4094));
+
+	for (let r in (usage_rows(PATHS.l2use) ?? []))
+		push(rows, r);
+
+	if (!length(rows))
+		return { title: TITLES.scale, error: 'not available (' + PATHS.l3use + ')' };
+
+	return { title: TITLES.scale, cols: SCALE_COLS, rows };
+}
+
 const GETTERS = {
 	routes: get_routes, nexthops: get_nexthops, macs: get_macs,
-	fdb: get_fdb, vlans: get_vlans, drops: get_drops, acl: get_acl
+	fdb: get_fdb, vlans: get_vlans, drops: get_drops, acl: get_acl,
+	scale: get_scale
 };
 
 function show(sec, note) {
@@ -388,10 +498,11 @@ function usage() {
 		'  fdb              L2 forwarding table\n',
 		'  vlans            VLAN table\n',
 		'  acl              ACL rules offloaded from tc flower or nftables, in matching order\n',
+		'  scale            how full the hardware tables are\n',
 		'  drops [-a]       drop counters; reading resets them (-a: also zero ones)\n',
 		'  all              everything except the drop counters\n',
 		'  clear-hits       clear the HIT bit of all L3 routes\n',
-		'  json [SECTION..] sections as JSON (default: routes nexthops macs vlans acl)\n'
+		'  json [SECTION..] sections as JSON (default: routes nexthops macs vlans acl scale)\n'
 	);
 }
 
@@ -424,6 +535,7 @@ case 'all':
 	show(get_macs());
 
 	if (cmd == 'all') {
+		show(get_scale());
 		show(get_acl());
 		show(get_vlans());
 		show(get_fdb());
@@ -465,6 +577,10 @@ case 'acl':
 	show(get_acl());
 	break;
 
+case 'scale':
+	show(get_scale());
+	break;
+
 case 'drops':
 	if (all)
 		show(get_drops());
@@ -479,7 +595,7 @@ case 'clear-hits':
 case 'json':
 	let out = {};
 
-	for (let s in (length(args) ? args : [ 'routes', 'nexthops', 'macs', 'vlans', 'acl' ]))
+	for (let s in (length(args) ? args : [ 'routes', 'nexthops', 'macs', 'vlans', 'acl', 'scale' ]))
 		if (GETTERS[s])
 			out[s] = GETTERS[s]();
 

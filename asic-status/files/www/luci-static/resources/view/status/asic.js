@@ -28,6 +28,31 @@ function strong(text) {
 	return E('strong', {}, text);
 }
 
+/* Rows of a usage section: a bar for what has a size, parts of a row indented */
+function decorateUsage(sec) {
+	var cu = col(sec, 'USED'), cs = col(sec, 'SIZE'), cp = col(sec, 'USE%');
+
+	return sec.rows.map(function(row) {
+		var out = row.slice(), used = +row[cu], size = +row[cs];
+
+		if (row[0].indexOf('  ') == 0)
+			out[0] = E('span', { 'style': 'padding-left:1.5em' }, row[0].trim());
+
+		if (size > 0) {
+			var pct = Math.min(100, used * 100 / size);
+
+			out[cp] = E('div', { 'class': 'cbi-progressbar', 'title': '%d / %d (%s%%)'.format(used, size, row[cp]) },
+				E('div', { 'style': 'width:%.1f%%'.format(pct) }));
+		}
+		else {
+			out[cs] = '';
+			out[cp] = '';
+		}
+
+		return out;
+	});
+}
+
 function decorateRoutes(sec) {
 	var c_act = col(sec, 'ACTION'), c_hit = col(sec, 'HIT');
 
@@ -132,6 +157,7 @@ return view.extend({
 		this.fill('macs', data.macs);
 		this.fill('vlans', data.vlans);
 		this.fill('acl', data.acl);
+		this.fill('scale', data.scale, (data.scale && !data.scale.error) ? decorateUsage(data.scale) : null);
 	},
 
 	updateFdb: function(data) {
@@ -162,7 +188,7 @@ return view.extend({
 
 	handleClearHits: function() {
 		return fs.exec_direct(CMD, [ 'clear-hits' ]).then(L.bind(function() {
-			return query([ 'routes', 'nexthops', 'macs', 'vlans', 'acl' ]).then(L.bind(this.updateL3, this));
+			return query([ 'routes', 'nexthops', 'macs', 'vlans', 'acl', 'scale' ]).then(L.bind(this.updateL3, this));
 		}, this)).catch(function(err) {
 			ui.addNotification(null, E('p', {}, _('Unable to clear the hit bits: %s').format(err.message)));
 		});
@@ -177,13 +203,17 @@ return view.extend({
 	},
 
 	load: function() {
-		return query([ 'routes', 'nexthops', 'macs', 'vlans', 'acl' ]);
+		return query([ 'routes', 'nexthops', 'macs', 'vlans', 'acl', 'scale' ]);
 	},
 
 	render: function(data) {
 		this.summary = E('p', {});
 
 		var tabs = E('div', {}, [
+			E('div', { 'class': 'cbi-section', 'data-tab': 'scale', 'data-tab-title': _('Usage') }, [
+				E('p', {}, _('How much of each hardware table is in use. A route or rule that finds no room is handled by the CPU instead. Rows without a size share the table of the row above them.')),
+				this.box('scale')
+			]),
 			E('div', { 'class': 'cbi-section', 'data-tab': 'routes4', 'data-tab-title': _('IPv4 routes') }, [
 				this.box('routes4')
 			]),
@@ -239,7 +269,7 @@ return view.extend({
 		this.updateL3(data);
 
 		poll.add(L.bind(function() {
-			return query([ 'routes', 'nexthops', 'macs', 'vlans', 'acl' ]).then(L.bind(this.updateL3, this));
+			return query([ 'routes', 'nexthops', 'macs', 'vlans', 'acl', 'scale' ]).then(L.bind(this.updateL3, this));
 		}, this), 5);
 
 		return view;

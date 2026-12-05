@@ -10,7 +10,7 @@ An OpenWrt package that shows the hardware tables of the switch as the
 driver reports them in debugfs:
 
 - `asic-status` on the command line: `routes`, `nexthops`, `macs`, `acl`,
-  `fdb`, `vlans`, `drops`
+  `fdb`, `vlans`, `drops`, and `scale` for how full each table is
 - with LuCI installed, a page under Status > Switch ASIC
 
 It needs a kernel with the `rtl_otto` DSA driver that has the debugfs files
