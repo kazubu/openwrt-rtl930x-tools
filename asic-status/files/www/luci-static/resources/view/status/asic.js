@@ -228,7 +228,7 @@ return view.extend({
 				this.box('macs')
 			]),
 			E('div', { 'class': 'cbi-section', 'data-tab': 'acl', 'data-tab-title': _('ACL') }, [
-				E('p', {}, _('Rules offloaded from tc flower or an nftables offload chain, in the order the hardware matches them: the first matching rule decides. PORT "any" with a VLAN and a destination MAC is a router ACL, PORT "any" without a MAC a VLAN ACL.')),
+				E('p', {}, _('Rules offloaded from tc flower or an nftables offload chain, in the order the hardware matches them: the first matching rule decides. PORT "any" with a VLAN and a destination MAC is a router ACL, PORT "any" without a MAC a VLAN ACL. VLAN "out:" is a router ACL on what is routed into that VLAN.')),
 				this.box('acl')
 			]),
 			E('div', { 'class': 'cbi-section', 'data-tab': 'vlans', 'data-tab-title': _('VLANs') }, [

@@ -345,7 +345,8 @@ const RESOURCES = {
 
 const ACL_USES = {
 	ipv4:  'ACL rows for rules without IPv6 addresses',
-	ipv6:  'ACL rows for rules with IPv6 addresses (2 with both)',
+	egress: 'ACL rows for rules on the egress of a VLAN device (2 each)',
+	ipv6:  'ACL rows for rules with IPv6 addresses',
 	other: 'ACL rows, other blocks',
 	'-':   'ACL rows'
 };
