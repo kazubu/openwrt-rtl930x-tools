@@ -1,0 +1,42 @@
+# Tests on hardware
+
+These run against a real switch and check what the ASIC does with traffic:
+that it forwards between VLANs without the CPU, that flower rules drop what
+they should and nothing else, and how the host table copes when it fills up.
+
+## Test bed
+
+One Linux host with two spare ports, each wired to a port of the switch:
+
+```
+ host                        switch
+ SRC_IF ── VLAN 100 ───────  SW_PORT   ┐ bridge with VLAN filtering,
+ DST_IF ── VLAN 200 ───────  any port  ┘ VLAN devices .100 and .200
+ (management) ─────────────  any way to reach the switch over SSH
+```
+
+On the switch, the bridge's VLAN devices have `192.168.100.1/24`,
+`fd88:100::1/64` and `192.168.200.1/24`, `fd88:200::1/64`, and the two ports
+carry their VLAN tagged. The host needs `sudo` without a password for
+`ip netns`, Python 3, and optionally `sshpass` and `iperf3`.
+
+Copy `env.sh.example` to `env.sh` and fill it in. `netns.sh up` then makes two
+network namespaces, `v100` and `v200`, one at each end, with the switch as
+their gateway, and puts two firewall rules on the switch (marked `asic-test`)
+that let its VLAN devices talk to each other. `netns.sh down` removes all of
+it.
+
+The tests add and remove routes and tc rules on the switch. Do not run them
+against one that is in use.
+
+## The tests
+
+| Script | What it checks |
+|---|---|
+| `forward.sh` | Pings both ways, IPv4 and IPv6, and a TCP stream with `iperf3`: nothing but the first packets may go through the CPU. |
+| `acl.py` | One flower rule per case, on a port, on a VLAN device (router ACL) or on its egress: the rule is in hardware, takes the rows expected, drops the probes it must and passes the others. Also what the driver has to refuse. `acl.py <case> ...` runs some of them. |
+| `hosttable.py` | Adds host routes and counts how many reach the host table, how many fall back to the prefix table and how many entries were moved for them. `--dense 96` crowds 96 buckets of each half to see the table at its limit. |
+| `run-all.sh` | Test bed up, all of the above, test bed down. |
+
+`sw.sh <command>` runs a command on the switch, with the settings of
+`env.sh`.

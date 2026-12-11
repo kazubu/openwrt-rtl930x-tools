@@ -50,3 +50,9 @@ start it, so it also runs every six hours and builds if the branch has moved
 since the build in the `latest` release (`sources.txt` there says what that
 was built from). GitHub stops scheduled runs in a repository with no activity
 for 60 days; a run started by hand brings them back.
+
+## Tests
+
+`tests/` has the tests that run against a real switch: forwarding by the
+ASIC, the flower rules and the host table. See `tests/README.md` for the
+test bed they need.

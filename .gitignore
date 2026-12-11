@@ -3,3 +3,5 @@
 /hosttools/
 /tftp/
 *.log
+/tests/env.sh
+__pycache__/
