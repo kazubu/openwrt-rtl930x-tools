@@ -27,7 +27,8 @@ const TITLES = {
 	vlans:    'VLAN table',
 	drops:    'Drop counters',
 	acl:      'ACL rules',
-	scale:    'Table usage'
+	scale:    'Table usage',
+	failed:   'Routes the ASIC did not take'
 };
 
 let ports = null;
@@ -320,6 +321,49 @@ function get_acl() {
 	return { title: TITLES.acl, cols, rows };
 }
 
+// The kernel marks a route the driver had no room for, in a table or for want
+// of an egress interface. Its packets go through the CPU. Only the ip of
+// iproute2 shows the mark, as rt_offload_failed.
+const ROUTE_TYPES = [ 'unicast', 'local', 'broadcast', 'multicast', 'anycast', 'throw',
+		      'unreachable', 'prohibit', 'blackhole', 'nat' ];
+
+function get_failed() {
+	let v = fs.popen('ip -V 2>/dev/null');
+	let known = v ? index(v.read('all') ?? '', 'iproute2') >= 0 : false;
+
+	if (v)
+		v.close();
+
+	if (!known)
+		return { title: TITLES.failed, error: 'not available (needs ip from iproute2)' };
+
+	let rows = [];
+
+	for (let fam in [ '-4', '-6' ]) {
+		let p = fs.popen('ip ' + fam + ' route show table all 2>/dev/null');
+
+		if (!p)
+			continue;
+
+		for (let l in split(p.read('all') ?? '', '\n')) {
+			let w = words(l);
+
+			if (index(w, 'rt_offload_failed') < 0)
+				continue;
+
+			let type = index(ROUTE_TYPES, w[0]) >= 0 ? shift(w) : 'unicast';
+			let after = k => index(w, k) >= 0 ? (w[index(w, k) + 1] ?? '-') : '-';
+			let table = after('table');
+
+			push(rows, [ w[0], type, after('via'), after('dev'), table == '-' ? 'main' : table ]);
+		}
+
+		p.close();
+	}
+
+	return { title: TITLES.failed, cols: [ 'DESTINATION', 'TYPE', 'VIA', 'DEVICE', 'TABLE' ], rows };
+}
+
 // What the driver's "usage" files call a resource, and what to show for it.
 // Names starting with two spaces are a part of the row above them.
 const RESOURCES = {
@@ -421,6 +465,11 @@ function get_scale() {
 	for (let r in (usage_rows(PATHS.l2use) ?? []))
 		push(rows, r);
 
+	let failed = get_failed();
+
+	if (!failed.error && length(rows))
+		push(rows, scale_row('Routes the ASIC did not take (asic-status failed)', length(failed.rows), '-'));
+
 	if (!length(rows))
 		return { title: TITLES.scale, error: 'not available (' + PATHS.l3use + ')' };
 
@@ -430,7 +479,7 @@ function get_scale() {
 const GETTERS = {
 	routes: get_routes, nexthops: get_nexthops, macs: get_macs,
 	fdb: get_fdb, vlans: get_vlans, drops: get_drops, acl: get_acl,
-	scale: get_scale
+	scale: get_scale, failed: get_failed
 };
 
 function show(sec, note) {
@@ -501,6 +550,7 @@ function usage() {
 		'  vlans            VLAN table\n',
 		'  acl              ACL rules offloaded from tc flower or nftables, in matching order\n',
 		'  scale            how full the hardware tables are\n',
+		'  failed           routes left to the CPU for want of room in a table\n',
 		'  drops [-a]       drop counters; reading resets them (-a: also zero ones)\n',
 		'  all              everything except the drop counters\n',
 		'  clear-hits       clear the HIT bit of all L3 routes\n',
@@ -537,6 +587,7 @@ case 'all':
 	show(get_macs());
 
 	if (cmd == 'all') {
+		show(get_failed());
 		show(get_scale());
 		show(get_acl());
 		show(get_vlans());
@@ -581,6 +632,10 @@ case 'acl':
 
 case 'scale':
 	show(get_scale());
+	break;
+
+case 'failed':
+	show(get_failed());
 	break;
 
 case 'drops':
