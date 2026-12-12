@@ -1,0 +1,130 @@
+"""What the tests with a PacketWyrm tester share: hosts behind its two ports,
+flows between them, and what the switch needs to route for hosts that never
+answer a neighbour request."""
+import json, os, subprocess, sys, tempfile, time
+from testbed import ENV, sw
+
+PKTWYRM = (ENV.get('PKTWYRM') or 'pktwyrm').split()
+PORTS = (ENV.get('PW_PORTS') or '').split()
+BRIDGE = ENV['SW_BRIDGE']
+MAX_FLOWS = 128
+USAGE = '/sys/kernel/debug/realtek_otto_l3/usage'
+
+def pw(*args):
+    out = subprocess.run(PKTWYRM + list(args), capture_output=True, text=True)
+    if out.returncode and args[:2] != ('test', 'run'):
+        sys.exit('pktwyrm %s: %s' % (' '.join(args), (out.stderr or out.stdout).strip()))
+    return out.stdout
+
+def need_tester():
+    if len(PORTS) != 2:
+        sys.exit('set PW_PORTS in env.sh to the two switch ports the tester is wired to')
+    pw('rpc', 'version')
+
+def host_mac(port, n):
+    """MAC of host n behind a port of the tester"""
+    return '02:a5:02:%02x:%02x:%02x' % (port + 1, n >> 8, n & 255)
+
+def switch_mac(vlan=None):
+    return sw('cat /sys/class/net/%s/address' % (BRIDGE if vlan is None else '%s.%d' % (BRIDGE, vlan))).strip()
+
+class Host:
+    """A host in a VLAN behind a port of the tester. The switch gets a static
+    neighbour for it, as nothing answers for the address."""
+    def __init__(self, port, vlan, addr, n):
+        self.port, self.vlan, self.addr, self.mac = port, vlan, addr, host_mac(port, n)
+        self.dev = '%s.%d' % (BRIDGE, vlan)
+
+    def neigh(self, op='replace'):
+        fam = '-6 ' if ':' in self.addr else ''
+        if op == 'del':
+            return 'ip %sneigh del %s dev %s' % (fam, self.addr, self.dev)
+        return 'ip %sneigh replace %s lladdr %s dev %s nud permanent' % (fam, self.addr, self.mac, self.dev)
+
+def neighbours(hosts, op='replace'):
+    sw('sh -s', stdin='\n'.join(h.neigh(op) for h in hosts) + '\n')
+
+FW_UP = ('nft insert rule inet fw4 forward iifname "%s.*" oifname "%s.*" counter accept comment \\"asic-test\\"'
+         % (BRIDGE, BRIDGE))
+FW_DOWN = '''nft -a list chain inet fw4 forward 2>/dev/null | grep asic-test | while read -r l; do
+	nft delete rule inet fw4 forward handle ${l##*handle }
+done'''
+
+def firewall(up):
+    """The rule that lets the VLAN devices of the switch talk to each other.
+    It also counts what the CPU forwarded."""
+    sw(FW_DOWN)
+    if up:
+        sw(FW_UP)
+
+def cpu_forwarded():
+    out = sw('nft list chain inet fw4 forward | grep asic-test')
+    return int(out.split('packets ')[1].split()[0]) if 'packets ' in out else 0
+
+def usage():
+    """The usage file of the driver: {resource: (used, size)}, size None where it has none"""
+    rows = [l.split() for l in sw('cat ' + USAGE).splitlines()[1:]]
+    return {r[0]: (int(r[1]), None if r[2] == '-' else int(r[2])) for r in rows if len(r) == 3}
+
+def flow_yaml(fid, src, dst, dmac, rate, frame_len):
+    v6 = ':' in src.addr
+    ip = ('ipv6: { src: "%s", dst: "%s", hop_limit: 64 }' if v6 else 'ipv4: { src: "%s", dst: "%s", ttl: 64 }')
+    return '''  - id: %d
+    name: "%s-%d-to-%d-p%d"
+    tx_global_port: %d
+    rx_global_port: %d
+    l2:   { src_mac: "%s", dst_mac: "%s", vlan: %d }
+    %s
+    udp:  { src_port: 49152, dst_port: %d }
+    traffic: { frame_len: %d, rate_bps: %d, payload: "increment", insert_sequence: true, insert_timestamp: true }
+    measurements: { loss: true, latency: true, jitter: true }
+''' % (fid, 'v6' if v6 else 'v4', src.vlan, dst.vlan, src.port, src.port, dst.port, src.mac, dmac, src.vlan,
+       ip % (src.addr, dst.addr), 20000 + fid, frame_len, rate)
+
+def run(pairs, seconds=10, port_rate=1e9, frame_len=256, settle=40, dmac=None):
+    """Send the flows of pairs, a list of (source host, destination host), and
+    return what the tester counted for each, in that order.
+
+    port_rate is shared by the flows of a port. Traffic runs for settle seconds
+    before the counted run: the switch learns the hosts' MACs from it, and the
+    driver then turns to forwarding within its next check. dmac(source host)
+    names the router MAC a host sends to, the MAC of the bridge otherwise."""
+    if len(pairs) > MAX_FLOWS:
+        sys.exit('%d flows, the tester has %d' % (len(pairs), MAX_FLOWS))
+    bridge_mac = switch_mac()
+    per_port = [sum(1 for s, _ in pairs if s.port == p) for p in (0, 1)]
+    text = 'flows:\n' + ''.join(
+        flow_yaml(i + 1, s, d, dmac(s) if dmac else bridge_mac, int(port_rate / per_port[s.port]), frame_len)
+        for i, (s, d) in enumerate(pairs))
+    with tempfile.NamedTemporaryFile('w', suffix='.yaml', delete=False) as f:
+        f.write(text)
+    try:
+        pw('load', f.name)
+    finally:
+        os.unlink(f.name)
+    if settle:
+        pw('test', 'start')
+        time.sleep(settle)
+    pw('test', 'run', '--duration', '%ds' % seconds)
+    flows = {x['id']: x for x in json.loads(pw('flow', 'stats', '--json'))['flows']}
+    return [flows[i + 1] for i in range(len(pairs))]
+
+def passed(stat):
+    """All of a flow arrived, once. A flow the CPU forwards loses most of its frames."""
+    return stat['rx_frames'] > 0 and stat['lost'] == 0 and stat['duplicate'] == 0
+
+def report(what, pairs, stats, quiet=False):
+    """Print the verdict of a run and return the pairs that failed"""
+    bad = [(p, s) for p, s in zip(pairs, stats) if not passed(s)]
+    tx = sum(s['tx_frames'] for s in stats)
+    lat = [s['avg_latency'] for s in stats if s['rx_frames']]
+    print('%s: %s (%d flows, %d frames, %d lost, %d duplicate%s)' % (
+        what, 'FAIL' if bad else 'ok', len(stats), tx, sum(s['lost'] for s in stats),
+        sum(s['duplicate'] for s in stats),
+        ', latency %d..%d ticks' % (min(lat), max(lat)) if lat else ''))
+    if not quiet:
+        for (s, d), st in bad[:8]:
+            print('  %s -> %s: %d sent, %d received, %d lost' % (s.addr, d.addr, st['tx_frames'], st['rx_frames'], st['lost']))
+        if len(bad) > 8:
+            print('  and %d more' % (len(bad) - 8))
+    return [p for p, _ in bad]

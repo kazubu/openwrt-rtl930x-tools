@@ -2,7 +2,7 @@
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 [ -f "$HERE/env.sh" ] || { echo "copy $HERE/env.sh.example to env.sh and adjust it" >&2; exit 2; }
 . "$HERE/env.sh"
-export SW_HOST SW_USER SW_PASS SRC_IF DST_IF SW_PORT SW_BRIDGE IPERF3
+export SW_HOST SW_USER SW_PASS SRC_IF DST_IF SW_PORT SW_BRIDGE IPERF3 PKTWYRM PW_PORTS
 
 SSH_OPTS="-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=10"
 

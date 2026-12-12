@@ -40,3 +40,15 @@ against one that is in use.
 
 `sw.sh <command>` runs a command on the switch, with the settings of
 `env.sh`.
+
+## With a tester
+
+More tests need a PacketWyrm tester in place of the host's two ports: its
+port 0 where `SRC_IF` was and its port 1 where `DST_IF` was, `PW_PORTS` in `env.sh` naming the two switch ports.
+The tester counts every frame, so these see a single lost or doubled frame at
+the full rate of the ports, which `iperf3` in a namespace cannot. Its hosts
+answer nothing, so the tests give the switch static neighbours for them.
+
+| Script | What it checks |
+|---|---|
+| `rate.py` | IPv4 and IPv6 both ways between VLAN 100 and VLAN 200 at 9.5 Gbit/s per port: no frame lost, none forwarded by the CPU. The neighbours are there before the switch knows their MACs, so the routes have to turn to forwarding by themselves. |
