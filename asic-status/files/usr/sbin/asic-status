@@ -335,6 +335,7 @@ const RESOURCES = {
 	neigh_routes_ipv6:  '  IPv6',
 	next_hops:          'L3 next hops',
 	egress_interfaces:  'L3 egress interfaces',
+	source_macs:        'L3 source MACs (one for all interfaces with that MAC)',
 	dmac_entries:       'L3 next hop MACs',
 	switch_macs:        'L3 switch MACs',
 	router_macs:        'Router MACs',
