@@ -52,3 +52,8 @@ answer nothing, so the tests give the switch static neighbours for them.
 | Script | What it checks |
 |---|---|
 | `rate.py` | IPv4 and IPv6 both ways between VLAN 100 and VLAN 200 at 9.5 Gbit/s per port: no frame lost, none forwarded by the CPU. The neighbours are there before the switch knows their MACs, so the routes have to turn to forwarding by themselves. |
+| `vlans.py` | Adds 100 VLANs to the switch and sends from each to the next: no frame lost. Then gives three VLAN devices a MAC of their own, sends again, and puts the MACs back. Checks that devices with the same MAC share a source MAC entry and that the tables are as before once the VLANs are gone. `--vlans 130` shows what happens past the 128 egress interfaces and the 511 prefix rows. |
+
+`vlans.py` appends to `/etc/config/network` of the switch and reloads the
+network, and puts the file back at the end. If it is stopped half way, the
+file it started from is `/etc/config/network.pre-vlantest`.
