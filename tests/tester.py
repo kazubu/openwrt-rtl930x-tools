@@ -1,7 +1,7 @@
 """What the tests with a PacketWyrm tester share: hosts behind its two ports,
 flows between them, and what the switch needs to route for hosts that never
 answer a neighbour request."""
-import json, os, subprocess, sys, tempfile, time
+import ipaddress, json, os, subprocess, sys, tempfile, time
 from testbed import ENV, sw
 
 PKTWYRM = (ENV.get('PKTWYRM') or 'pktwyrm').split()
@@ -9,6 +9,8 @@ PORTS = (ENV.get('PW_PORTS') or '').split()
 BRIDGE = ENV['SW_BRIDGE']
 MAX_FLOWS = 128
 USAGE = '/sys/kernel/debug/realtek_otto_l3/usage'
+ROUTES = '/sys/kernel/debug/realtek_otto_l3/routes'
+SETTLE_RATE = 20e6	# bit/s per port: what the CPU forwards with time to spare
 
 def pw(*args):
     out = subprocess.run(PKTWYRM + list(args), capture_output=True, text=True)
@@ -81,16 +83,16 @@ def flow_yaml(fid, src, dst, dmac, rate, frame_len):
 ''' % (fid, 'v6' if v6 else 'v4', src.vlan, dst.vlan, src.port, src.port, dst.port, src.mac, dmac, src.vlan,
        ip % (src.addr, dst.addr), 20000 + fid, frame_len, rate)
 
-def run(pairs, seconds=10, port_rate=1e9, frame_len=256, settle=40, dmac=None):
-    """Send the flows of pairs, a list of (source host, destination host), and
-    return what the tester counted for each, in that order.
+def forwarding(hosts):
+    """Whether the ASIC forwards to each of the hosts: its route says so"""
+    fwd = set()
+    for l in sw('cat ' + ROUTES).splitlines():
+        f = l.split()
+        if len(f) > 10 and f[10] == 'fwd':
+            fwd.add(ipaddress.ip_address(f[9].split('/')[0]))
+    return all(ipaddress.ip_address(h.addr) in fwd for h in hosts)
 
-    port_rate is shared by the flows of a port. Traffic runs for settle seconds
-    before the counted run: the switch learns the hosts' MACs from it, and the
-    driver then turns to forwarding within its next check. dmac(source host)
-    names the router MAC a host sends to, the MAC of the bridge otherwise."""
-    if len(pairs) > MAX_FLOWS:
-        sys.exit('%d flows, the tester has %d' % (len(pairs), MAX_FLOWS))
+def load(pairs, port_rate, frame_len, dmac):
     bridge_mac = switch_mac()
     per_port = [sum(1 for s, _ in pairs if s.port == p) for p in (0, 1)]
     text = 'flows:\n' + ''.join(
@@ -102,9 +104,27 @@ def run(pairs, seconds=10, port_rate=1e9, frame_len=256, settle=40, dmac=None):
         pw('load', f.name)
     finally:
         os.unlink(f.name)
+
+def run(pairs, seconds=10, port_rate=1e9, frame_len=256, settle=90, dmac=None):
+    """Send the flows of pairs, a list of (source host, destination host), and
+    return what the tester counted for each, in that order.
+
+    port_rate is shared by the flows of a port. Before the counted run the
+    flows run slowly, for up to settle seconds: the switch learns the hosts'
+    MACs from them, and the driver then turns to forwarding within its next
+    check. They are slow because the CPU forwards them until then, and has no
+    time for that check when it gets all a port can send. dmac(source host)
+    names the router MAC a host sends to, the MAC of the bridge otherwise."""
+    if len(pairs) > MAX_FLOWS:
+        sys.exit('%d flows, the tester has %d' % (len(pairs), MAX_FLOWS))
     if settle:
+        load(pairs, min(port_rate, SETTLE_RATE), frame_len, dmac)
         pw('test', 'start')
-        time.sleep(settle)
+        end = time.time() + settle
+        while time.time() < end and not forwarding([d for _, d in pairs]):
+            time.sleep(3)
+        pw('test', 'stop')
+    load(pairs, port_rate, frame_len, dmac)
     pw('test', 'run', '--duration', '%ds' % seconds)
     flows = {x['id']: x for x in json.loads(pw('flow', 'stats', '--json'))['flows']}
     return [flows[i + 1] for i in range(len(pairs))]
