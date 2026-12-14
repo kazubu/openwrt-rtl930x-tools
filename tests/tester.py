@@ -68,7 +68,7 @@ def usage():
     rows = [l.split() for l in sw('cat ' + USAGE).splitlines()[1:]]
     return {r[0]: (int(r[1]), None if r[2] == '-' else int(r[2])) for r in rows if len(r) == 3}
 
-def flow_yaml(fid, src, dst, dmac, rate, frame_len):
+def flow_yaml(fid, src, dst, dmac, rate, frame_len, sport=None, dport=None):
     v6 = ':' in src.addr
     ip = ('ipv6: { src: "%s", dst: "%s", hop_limit: 64 }' if v6 else 'ipv4: { src: "%s", dst: "%s", ttl: 64 }')
     return '''  - id: %d
@@ -77,11 +77,11 @@ def flow_yaml(fid, src, dst, dmac, rate, frame_len):
     rx_global_port: %d
     l2:   { src_mac: "%s", dst_mac: "%s", vlan: %d }
     %s
-    udp:  { src_port: 49152, dst_port: %d }
+    udp:  { src_port: %d, dst_port: %d }
     traffic: { frame_len: %d, rate_bps: %d, payload: "increment", insert_sequence: true, insert_timestamp: true }
     measurements: { loss: true, latency: true, jitter: true }
 ''' % (fid, 'v6' if v6 else 'v4', src.vlan, dst.vlan, src.port, src.port, dst.port, src.mac, dmac, src.vlan,
-       ip % (src.addr, dst.addr), 20000 + fid, frame_len, rate)
+       ip % (src.addr, dst.addr), sport or 49152, dport or 20000 + fid, frame_len, rate)
 
 def forwarding(hosts):
     """Whether the ASIC forwards to each of the hosts: its route says so"""
@@ -92,11 +92,12 @@ def forwarding(hosts):
             fwd.add(ipaddress.ip_address(f[9].split('/')[0]))
     return all(ipaddress.ip_address(h.addr) in fwd for h in hosts)
 
-def load(pairs, port_rate, frame_len, dmac):
+def load(pairs, port_rate, frame_len, dmac, ports=None):
     bridge_mac = switch_mac()
     per_port = [sum(1 for s, _ in pairs if s.port == p) for p in (0, 1)]
     text = 'flows:\n' + ''.join(
-        flow_yaml(i + 1, s, d, dmac(s) if dmac else bridge_mac, int(port_rate / per_port[s.port]), frame_len)
+        flow_yaml(i + 1, s, d, dmac(s) if dmac else bridge_mac, int(port_rate / per_port[s.port]), frame_len,
+                  *(ports[i] if ports else ()))
         for i, (s, d) in enumerate(pairs))
     with tempfile.NamedTemporaryFile('w', suffix='.yaml', delete=False) as f:
         f.write(text)
@@ -105,7 +106,7 @@ def load(pairs, port_rate, frame_len, dmac):
     finally:
         os.unlink(f.name)
 
-def run(pairs, seconds=10, port_rate=1e9, frame_len=256, settle=90, dmac=None):
+def run(pairs, seconds=10, port_rate=1e9, frame_len=256, settle=90, dmac=None, ports=None):
     """Send the flows of pairs, a list of (source host, destination host), and
     return what the tester counted for each, in that order.
 
@@ -114,17 +115,19 @@ def run(pairs, seconds=10, port_rate=1e9, frame_len=256, settle=90, dmac=None):
     MACs from them, and the driver then turns to forwarding within its next
     check. They are slow because the CPU forwards them until then, and has no
     time for that check when it gets all a port can send. dmac(source host)
-    names the router MAC a host sends to, the MAC of the bridge otherwise."""
+    names the router MAC a host sends to, the MAC of the bridge otherwise.
+    ports gives the UDP (source port, destination port) of each flow, None for
+    the one a flow has otherwise."""
     if len(pairs) > MAX_FLOWS:
         sys.exit('%d flows, the tester has %d' % (len(pairs), MAX_FLOWS))
     if settle:
-        load(pairs, min(port_rate, SETTLE_RATE), frame_len, dmac)
+        load(pairs, min(port_rate, SETTLE_RATE), frame_len, dmac, ports)
         pw('test', 'start')
         end = time.time() + settle
         while time.time() < end and not forwarding([d for _, d in pairs]):
             time.sleep(3)
         pw('test', 'stop')
-    load(pairs, port_rate, frame_len, dmac)
+    load(pairs, port_rate, frame_len, dmac, ports)
     pw('test', 'run', '--duration', '%ds' % seconds)
     flows = {x['id']: x for x in json.loads(pw('flow', 'stats', '--json'))['flows']}
     return [flows[i + 1] for i in range(len(pairs))]

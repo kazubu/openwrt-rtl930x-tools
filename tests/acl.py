@@ -4,12 +4,22 @@ in hardware and takes the rows expected, and sends UDP probes through the switch
 that the rule must drop or must let pass.
 
 The rows tell a rule that fits one template of its blocks from one that takes
-a row of each. Needs the test bed of netns.sh. Usage: acl.py [case name ...]"""
+a row of each. Needs the test bed of netns.sh, or with --tester a PacketWyrm
+tester, whose flows are then the probes. Usage: acl.py [--tester] [case name ...]"""
 import sys
 from testbed import *
 
+TESTER = '--tester' in sys.argv
 OTHER_MAC = '02:00:00:00:00:99'
-MAC = src_mac()
+if TESTER:
+    import tester
+    # one host behind each port of the tester, with the addresses of the namespaces
+    H4 = tester.Host(0, 100, A4['src'], 2), tester.Host(1, 200, A4['dst'], 2)
+    H6 = tester.Host(0, 100, A6['src'], 2), tester.Host(1, 200, A6['dst'], 2)
+    BACK = [(H4[1], H4[0]), (H6[1], H6[0])]
+    MAC = H4[0].mac
+else:
+    MAC = src_mac()
 IN, OUT = VLANDEV[100], VLANDEV[200] + ' egress'
 
 def rows():
@@ -134,11 +144,21 @@ def in_hw(dev):
     dev, hook = (dev.split() + ['ingress'])[:2]
     return 'in_hw' in sw(f'tc filter show dev {dev} {hook}').replace('not_in_hw', '')
 
+def arrived(probes):
+    """The part of each UDP probe (family, destination port, source port) that arrives, 0 to 1"""
+    if not TESTER:
+        return [probe(fam, dport, sport) / 20 for fam, dport, sport in probes]
+    # The flows back keep the MACs of the hosts in the switch. No rule here is for them.
+    pairs = [H6 if fam == '6' else H4 for fam, _, _ in probes] + BACK
+    ports = [(sport or 7000, dport) for _, dport, sport in probes] + [(7000, 6999)] * len(BACK)
+    stats = tester.run(pairs, seconds=1, port_rate=1e6, frame_len=128, settle=0, ports=ports)
+    return [s['rx_frames'] / s['tx_frames'] if s['tx_frames'] else -1 for s in stats[:len(probes)]]
+
 def run(case):
     name, dev, proto, match, want_rows, probes = case[:6]
     others = case[6] if len(case) > 6 else []
     devs = {d.split()[0] for d in [dev] + [o[0] for o in others]}
-    bad = []
+    bad, note = [], ''
     for d in devs:
         sw(f'tc qdisc del dev {d} clsact 2>/dev/null')
     clean = rows()
@@ -152,26 +172,45 @@ def run(case):
         bad.append('in_hw=%s %s' % (hw, err))
     if took != want_rows:
         bad.append('rows=%d, expected %d' % (took, want_rows))
-    for p in probes if hw else []:
-        if p == 'ping-router':
-            # the router's own address in the VLAN of the rule, from a host in it
-            if '3 received' not in ns(DST_NS, 'ping', '-c', '3', '-W', '1', '-q', '192.168.200.1'):
-                bad.append('the router does not answer in its VLAN')
-            continue
-        fam, dport, sport, dropped = p
-        got = probe(fam, dport, sport)
-        if got != (0 if dropped else 20):
-            bad.append('v%s dport %d%s: %d/20 arrived, expected %s' %
-                       (fam, dport, ' sport %d' % sport if sport else '', got, 'none' if dropped else 'all'))
+    probes = probes if hw else []
+    if 'ping-router' in probes:
+        # the router's own address in the VLAN of the rule, from a host in it
+        if TESTER:
+            note = ' (the router not pinged: the hosts of a tester do not ping)'
+        elif '3 received' not in ns(DST_NS, 'ping', '-c', '3', '-W', '1', '-q', '192.168.200.1'):
+            bad.append('the router does not answer in its VLAN')
+    udp = [p for p in probes if p != 'ping-router']
+    for (fam, dport, sport, dropped), got in zip(udp, arrived([p[:3] for p in udp]) if udp else []):
+        if got != (0 if dropped else 1):
+            bad.append('v%s dport %d%s: %d%% arrived, expected %s' %
+                       (fam, dport, ' sport %d' % sport if sport else '', round(got * 100), 'none' if dropped else 'all'))
     for d in devs:
         sw(f'tc qdisc del dev {d} clsact')
     if rows() != clean:
         bad.append('rows not released')
-    print('%-28s %s' % (name, 'ok' if not bad else 'FAIL: ' + '; '.join(bad)), flush=True)
+    print('%-28s %s' % (name, 'ok' + note if not bad else 'FAIL: ' + '; '.join(bad)), flush=True)
     return not bad
 
-need_testbed()
-want = sys.argv[1:]
-res = [run(c) for c in CASES if not want or c[0] in want]
+want = [a for a in sys.argv[1:] if a != '--tester']
+cases = [c for c in CASES if not want or c[0] in want]
+if TESTER:
+    tester.need_tester()
+    hosts = list(H4 + H6)
+    tester.neighbours(hosts, 'del')
+    tester.firewall(True)
+    try:
+        tester.neighbours(hosts)
+        # until the ASIC forwards: a rule on egress is not for what the CPU forwards
+        both = [H4, H6] + BACK
+        if tester.report('no rule', both, tester.run(both, seconds=2, port_rate=1e6, frame_len=128)):
+            sys.exit('no traffic through the switch')
+        res = [run(c) for c in cases]
+    finally:
+        tester.pw('test', 'stop')
+        tester.neighbours(hosts, 'del')
+        tester.firewall(False)
+else:
+    need_testbed()
+    res = [run(c) for c in cases]
 print('%d of %d cases passed' % (sum(res), len(res)))
 sys.exit(0 if all(res) else 1)
