@@ -78,10 +78,12 @@ def flow_yaml(fid, src, dst, dmac, rate, frame_len, sport=None, dport=None):
     l2:   { src_mac: "%s", dst_mac: "%s", vlan: %d }
     %s
     udp:  { src_port: %d, dst_port: %d }
-    traffic: { frame_len: %d, rate_bps: %d, payload: "increment", insert_sequence: true, insert_timestamp: true }
+    traffic: { %s, rate_bps: %d, payload: "increment", insert_sequence: true, insert_timestamp: true }
     measurements: { loss: true, latency: true, jitter: true }
 ''' % (fid, 'v6' if v6 else 'v4', src.vlan, dst.vlan, src.port, src.port, dst.port, src.mac, dmac, src.vlan,
-       ip % (src.addr, dst.addr), sport or 49152, dport or 20000 + fid, frame_len, rate)
+       ip % (src.addr, dst.addr), sport or 49152, dport or 20000 + fid,
+       'frame_len: %d' % frame_len if isinstance(frame_len, int) else
+       'frame_len_min: %d, frame_len_max: %d, frame_len_step: %d' % frame_len, rate)
 
 def forwarding(hosts):
     """Whether the ASIC forwards to each of the hosts: its route says so"""
@@ -116,6 +118,8 @@ def run(pairs, seconds=10, port_rate=1e9, frame_len=256, settle=90, dmac=None, p
     check. They are slow because the CPU forwards them until then, and has no
     time for that check when it gets all a port can send. dmac(source host)
     names the router MAC a host sends to, the MAC of the bridge otherwise.
+    frame_len is a length, or (first, last, step) for frames of every length
+    from first to last in turn.
     ports gives the UDP (source port, destination port) of each flow, None for
     the one a flow has otherwise."""
     if len(pairs) > MAX_FLOWS:

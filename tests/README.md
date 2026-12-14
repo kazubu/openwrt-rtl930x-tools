@@ -52,6 +52,7 @@ answer nothing, so the tests give the switch static neighbours for them.
 | Script | What it checks |
 |---|---|
 | `rate.py` | IPv4 and IPv6 both ways between VLAN 100 and VLAN 200 at 9.5 Gbit/s per port: no frame lost, none forwarded by the CPU. The neighbours are there before the switch knows their MACs, so the routes have to turn to forwarding by themselves. |
+| `sizes.py` | The flows of `rate.py` with frames of one length after the other, those around the powers of two from 78 to 1518 bytes, and then of every length mixed: no frame lost. |
 | `acl.py --tester` | The cases of `acl.py`, with flows of the tester for probes: a rule must drop all of a flow or none of it. The one case that pings the router only checks its rows. |
 | `hosttable.py --tester` | `hosttable.py`, and flows through the first 64 routes while the others are added and while they are removed: no frame lost, none forwarded by the CPU, though entries move to make room. |
 | `churn.py` | Fills the prefix table nearly to its end and sends through routes all over it, while IPv6 routes and then IPv4 routes with a long prefix are added and removed over and over. Each of them moves other routes to another row. No frame may be lost, none forwarded by the CPU, and no /16 matched before a /24 inside it. |
