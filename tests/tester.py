@@ -68,7 +68,7 @@ def usage():
     rows = [l.split() for l in sw('cat ' + USAGE).splitlines()[1:]]
     return {r[0]: (int(r[1]), None if r[2] == '-' else int(r[2])) for r in rows if len(r) == 3}
 
-def flow_yaml(fid, src, dst, dmac, rate, frame_len, sport=None, dport=None):
+def flow_yaml(fid, src, dst, dmac, rate, frame_len, sport=None, dport=None, l4='udp'):
     v6 = ':' in src.addr
     ip = ('ipv6: { src: "%s", dst: "%s", hop_limit: 64 }' if v6 else 'ipv4: { src: "%s", dst: "%s", ttl: 64 }')
     return '''  - id: %d
@@ -77,11 +77,11 @@ def flow_yaml(fid, src, dst, dmac, rate, frame_len, sport=None, dport=None):
     rx_global_port: %d
     l2:   { src_mac: "%s", dst_mac: "%s", vlan: %d }
     %s
-    udp:  { src_port: %d, dst_port: %d }
+    %s:  { src_port: %d, dst_port: %d }
     traffic: { %s, rate_bps: %d, payload: "increment", insert_sequence: true, insert_timestamp: true }
     measurements: { loss: true, latency: true, jitter: true }
 ''' % (fid, 'v6' if v6 else 'v4', src.vlan, dst.vlan, src.port, src.port, dst.port, src.mac, dmac, src.vlan,
-       ip % (src.addr, dst.addr), sport or 49152, dport or 20000 + fid,
+       ip % (src.addr, dst.addr), l4, sport or 49152, dport or 20000 + fid,
        'frame_len: %d' % frame_len if isinstance(frame_len, int) else
        'frame_len_min: %d, frame_len_max: %d, frame_len_step: %d' % frame_len, rate)
 
@@ -120,8 +120,8 @@ def run(pairs, seconds=10, port_rate=1e9, frame_len=256, settle=90, dmac=None, p
     names the router MAC a host sends to, the MAC of the bridge otherwise.
     frame_len is a length, or (first, last, step) for frames of every length
     from first to last in turn.
-    ports gives the UDP (source port, destination port) of each flow, None for
-    the one a flow has otherwise."""
+    ports gives the (source port, destination port) of each flow, None for
+    the one a flow has otherwise, and 'tcp' after them for a flow that is not UDP."""
     if len(pairs) > MAX_FLOWS:
         sys.exit('%d flows, the tester has %d' % (len(pairs), MAX_FLOWS))
     if settle:

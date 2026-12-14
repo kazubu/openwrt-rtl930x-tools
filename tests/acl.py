@@ -27,7 +27,8 @@ def rows():
     return sum(int(l.split()[1]) for l in out.splitlines()[1:] if l.split())
 
 # name, device and optionally 'egress', protocol, flower match and optionally action, rows it takes (0: not
-# offloaded), probes (family, dport, sport, dropped). A case may add rules of other cases first: (name, ...).
+# offloaded), probes (family, dport, sport, dropped), with 'tcp' after them for a probe that is not UDP: only
+# a tester sends those. A case may add rules of other cases first: (name, ...).
 CASES = [
  ('v4-smac-sip-dport', PORT, 'ip', f'src_mac {MAC} src_ip {A4["src"]} ip_proto udp dst_port 6001', 2,
   [('4', 6001, None, True), ('4', 6002, None, False), ('6', 6001, None, False)]),
@@ -85,6 +86,33 @@ CASES = [
   [('4', 6001, None, True), ('4', 6002, None, False)]),
  ('router-v4-othermac-sip', IN, 'ip', f'src_mac {OTHER_MAC} src_ip {A4["src"]} ip_proto udp dst_port 6001', 2,
   [('4', 6001, None, False)]),
+ # TCP and UDP with the same ports are not the same
+ ('v4-tcp-dport', PORT, 'ip', 'ip_proto tcp dst_port 6001', 1,
+  [('4', 6001, None, True, 'tcp'), ('4', 6002, None, False, 'tcp'), ('4', 6001, None, False)]),
+ ('v4-udp-not-tcp', PORT, 'ip', 'ip_proto udp dst_port 6001', 1,
+  [('4', 6001, None, True), ('4', 6001, None, False, 'tcp')]),
+ ('v4-tcp-any-port', PORT, 'ip', 'ip_proto tcp', 1,
+  [('4', 6001, None, True, 'tcp'), ('4', 6001, None, False), ('6', 6001, None, False, 'tcp')]),
+ ('v4-tcp-sip-sport', PORT, 'ip', f'src_ip {A4["src"]} ip_proto tcp src_port 7001', 1,
+  [('4', 6001, 7001, True, 'tcp'), ('4', 6001, 7002, False, 'tcp'), ('4', 6001, 7001, False)]),
+ ('v6-tcp-dip-dport', PORT, 'ipv6', f'dst_ip {A6["dst"]} ip_proto tcp dst_port 6001', 1,
+  [('6', 6001, None, True, 'tcp'), ('6', 6002, None, False, 'tcp'), ('6', 6001, None, False)]),
+ ('v6-udp-not-tcp', PORT, 'ipv6', f'dst_ip {A6["dst"]} ip_proto udp dst_port 6001', 1,
+  [('6', 6001, None, True), ('6', 6001, None, False, 'tcp')]),
+ ('v6-tcp-noaddr-dport', PORT, 'ipv6', 'ip_proto tcp dst_port 6001', 1,
+  [('6', 6001, None, True, 'tcp'), ('6', 6001, None, False), ('4', 6001, None, False, 'tcp')]),
+ ('router-v4-tcp-sip', IN, 'ip', f'src_ip {A4["src"]} ip_proto tcp dst_port 6001', 1,
+  [('4', 6001, None, True, 'tcp'), ('4', 6001, None, False)]),
+ ('router-v6-tcp-sip', IN, 'ipv6', f'src_ip {A6["src"]} ip_proto tcp dst_port 6001', 1,
+  [('6', 6001, None, True, 'tcp'), ('6', 6001, None, False)]),
+ ('egress-v4-tcp-dport', OUT, 'ip', 'ip_proto tcp dst_port 6001', 2,
+  [('4', 6001, None, True, 'tcp'), ('4', 6001, None, False), ('4', 6002, None, False, 'tcp')]),
+ ('egress-v6-tcp-dport', OUT, 'ipv6', 'ip_proto tcp dst_port 6001', 2,
+  [('6', 6001, None, True, 'tcp'), ('6', 6001, None, False)]),
+ # Neither the DSCP nor the TCP flags are fields of a rule
+ ('v4-tos-rejected', PORT, 'ip', 'ip_tos 0xb8', 0, []),
+ ('v6-tos-rejected', PORT, 'ipv6', 'ip_tos 0xb8', 0, []),
+ ('v4-tcp-flags-rejected', PORT, 'ip', 'ip_proto tcp tcp_flags 0x02/0x02', 0, []),
  # A pass keeps the rules after it out
  ('v4-pass-then-drop', PORT, 'ip', f'dst_ip {A4["dst"]} ip_proto udp dst_port 6001 action pass', 1,
   [('4', 6001, None, False), ('4', 6002, None, True)], [(PORT, 'ip', 'ip_proto udp')]),
@@ -145,12 +173,12 @@ def in_hw(dev):
     return 'in_hw' in sw(f'tc filter show dev {dev} {hook}').replace('not_in_hw', '')
 
 def arrived(probes):
-    """The part of each UDP probe (family, destination port, source port) that arrives, 0 to 1"""
+    """The part of each probe (family, destination port, source port, 'tcp' or nothing) that arrives, 0 to 1"""
     if not TESTER:
-        return [probe(fam, dport, sport) / 20 for fam, dport, sport in probes]
+        return [probe(*p) / 20 for p in probes]
     # The flows back keep the MACs of the hosts in the switch. No rule here is for them.
-    pairs = [H6 if fam == '6' else H4 for fam, _, _ in probes] + BACK
-    ports = [(sport or 7000, dport) for _, dport, sport in probes] + [(7000, 6999)] * len(BACK)
+    pairs = [H6 if p[0] == '6' else H4 for p in probes] + BACK
+    ports = [(p[2] or 7000, p[1]) + p[3:] for p in probes] + [(7000, 6999)] * len(BACK)
     stats = tester.run(pairs, seconds=1, port_rate=1e6, frame_len=128, settle=0, ports=ports)
     return [s['rx_frames'] / s['tx_frames'] if s['tx_frames'] else -1 for s in stats[:len(probes)]]
 
@@ -180,10 +208,15 @@ def run(case):
         elif '3 received' not in ns(DST_NS, 'ping', '-c', '3', '-W', '1', '-q', '192.168.200.1'):
             bad.append('the router does not answer in its VLAN')
     udp = [p for p in probes if p != 'ping-router']
-    for (fam, dport, sport, dropped), got in zip(udp, arrived([p[:3] for p in udp]) if udp else []):
+    if not TESTER and any(len(p) > 4 for p in udp):
+        note = ' (%d probes not sent: only a tester sends TCP)' % sum(len(p) > 4 for p in udp)
+        udp = [p for p in udp if len(p) == 4]
+    for p, got in zip(udp, arrived([p[:3] + p[4:] for p in udp]) if udp else []):
+        fam, dport, sport, dropped = p[:4]
         if got != (0 if dropped else 1):
-            bad.append('v%s dport %d%s: %d%% arrived, expected %s' %
-                       (fam, dport, ' sport %d' % sport if sport else '', round(got * 100), 'none' if dropped else 'all'))
+            bad.append('v%s %sdport %d%s: %d%% arrived, expected %s' %
+                       (fam, 'tcp ' if len(p) > 4 else '', dport, ' sport %d' % sport if sport else '',
+                        round(got * 100), 'none' if dropped else 'all'))
     for d in devs:
         sw(f'tc qdisc del dev {d} clsact')
     if rows() != clean:
