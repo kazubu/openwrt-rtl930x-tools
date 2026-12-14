@@ -53,6 +53,7 @@ answer nothing, so the tests give the switch static neighbours for them.
 |---|---|
 | `rate.py` | IPv4 and IPv6 both ways between VLAN 100 and VLAN 200 at 9.5 Gbit/s per port: no frame lost, none forwarded by the CPU. The neighbours are there before the switch knows their MACs, so the routes have to turn to forwarding by themselves. |
 | `acl.py --tester` | The cases of `acl.py`, with flows of the tester for probes: a rule must drop all of a flow or none of it. The one case that pings the router only checks its rows. |
+| `churn.py` | Fills the prefix table nearly to its end and sends through routes all over it, while IPv6 routes and then IPv4 routes with a long prefix are added and removed over and over. Each of them moves other routes to another row. No frame may be lost, none forwarded by the CPU, and no /16 matched before a /24 inside it. |
 | `vlans.py` | Adds 100 VLANs to the switch and sends from each to the next: no frame lost. Then gives three VLAN devices a MAC of their own, sends again, and puts the MACs back. Checks that devices with the same MAC share a source MAC entry and that the tables are as before once the VLANs are gone. `--vlans 130` shows what happens past the 128 egress interfaces and the 511 prefix rows. |
 
 `vlans.py` appends to `/etc/config/network` of the switch and reloads the
