@@ -7,6 +7,7 @@ run() { echo "== $*"; "$@" || fail=1; }
 if [ "$1" = --tester ]; then
 	run ./rate.py
 	run ./sizes.py
+	run ./l2.py
 	run ./acl.py --tester
 	run ./hosttable.py --tester --v6 1200 --v4 200 --min-host 1200
 	run ./hosttable.py --tester --dense 96 --v6 280 --min-host 280

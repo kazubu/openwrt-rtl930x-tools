@@ -68,22 +68,28 @@ def usage():
     rows = [l.split() for l in sw('cat ' + USAGE).splitlines()[1:]]
     return {r[0]: (int(r[1]), None if r[2] == '-' else int(r[2])) for r in rows if len(r) == 3}
 
-def flow_yaml(fid, src, dst, dmac, rate, frame_len, sport=None, dport=None, l4='udp'):
+def flow_yaml(fid, src, dst, dmac, rate, frame_len, sport=None, dport=None, l4='udp', raw=False):
     v6 = ':' in src.addr
     ip = ('ipv6: { src: "%s", dst: "%s", hop_limit: 64 }' if v6 else 'ipv4: { src: "%s", dst: "%s", ttl: 64 }')
-    return '''  - id: %d
+    length = ('frame_len: %d' % frame_len if isinstance(frame_len, int) else
+              'frame_len_min: %d, frame_len_max: %d, frame_len_step: %d' % frame_len)
+    # A frame with the tester's own header has a sequence number and a time in it, and is
+    # no shorter than 78 bytes. One without is counted by its addresses and ports, no more.
+    if raw:
+        measure = ('    classify: header\n'
+                   '    traffic: { %s, rate_bps: %d, payload: "increment", frame_template: raw }\n')
+    else:
+        measure = ('    traffic: { %s, rate_bps: %d, payload: "increment", insert_sequence: true, insert_timestamp: true }\n'
+                   '    measurements: { loss: true, latency: true, jitter: true }\n')
+    return """  - id: %d
     name: "%s-%d-to-%d-p%d"
     tx_global_port: %d
     rx_global_port: %d
     l2:   { src_mac: "%s", dst_mac: "%s", vlan: %d }
     %s
     %s:  { src_port: %d, dst_port: %d }
-    traffic: { %s, rate_bps: %d, payload: "increment", insert_sequence: true, insert_timestamp: true }
-    measurements: { loss: true, latency: true, jitter: true }
-''' % (fid, 'v6' if v6 else 'v4', src.vlan, dst.vlan, src.port, src.port, dst.port, src.mac, dmac, src.vlan,
-       ip % (src.addr, dst.addr), l4, sport or 49152, dport or 20000 + fid,
-       'frame_len: %d' % frame_len if isinstance(frame_len, int) else
-       'frame_len_min: %d, frame_len_max: %d, frame_len_step: %d' % frame_len, rate)
+%s""" % (fid, 'v6' if v6 else 'v4', src.vlan, dst.vlan, src.port, src.port, dst.port, src.mac, dmac, src.vlan,
+         ip % (src.addr, dst.addr), l4, sport or 49152, dport or 20000 + fid, measure % (length, rate))
 
 def forwarding(hosts):
     """Whether the ASIC forwards to each of the hosts: its route says so"""
@@ -94,13 +100,33 @@ def forwarding(hosts):
             fwd.add(ipaddress.ip_address(f[9].split('/')[0]))
     return all(ipaddress.ip_address(h.addr) in fwd for h in hosts)
 
-def load(pairs, port_rate, frame_len, dmac, ports=None):
+class Counter:
+    """What stands in for the source of a raw flow that the switch routes, see load()"""
+    mac = '02:a5:02:fe:00:01'
+    def __init__(self, src, dst):
+        self.port, self.vlan, self.addr = dst.port, dst.vlan, src.addr
+
+def routed(pairs, raw):
+    """The pairs, by their place, whose raw flows need another flow to count them"""
+    return [i for i, (s, d) in enumerate(pairs) if raw and s.vlan != d.vlan]
+
+def load(pairs, port_rate, frame_len, dmac, ports=None, raw=False):
     bridge_mac = switch_mac()
     per_port = [sum(1 for s, _ in pairs if s.port == p) for p in (0, 1)]
     text = 'flows:\n' + ''.join(
         flow_yaml(i + 1, s, d, dmac(s) if dmac else bridge_mac, int(port_rate / per_port[s.port]), frame_len,
-                  *(ports[i] if ports else ()))
+                  *(ports[i] if ports else ()), raw=raw)
         for i, (s, d) in enumerate(pairs))
+    # The tester tells raw flows apart by their addresses, their ports and their VLAN, and a
+    # frame that was routed has another VLAN. A second flow with the VLAN it arrives in counts
+    # it. That flow sends too, as every flow does: a frame a second, to a MAC nobody has, out
+    # of the port it would arrive on, so none of its own comes back.
+    shortest = frame_len if isinstance(frame_len, int) else frame_len[0]
+    for n, i in enumerate(routed(pairs, raw)):
+        s, d = pairs[i]
+        sport, dport = (ports[i] if ports else (None, None))[:2]
+        text += flow_yaml(len(pairs) + n + 1, Counter(s, d), d, '02:a5:02:fe:00:02', shortest * 8, frame_len,
+                          sport, dport or 20000 + i + 1, *(ports[i][2:] if ports else ()), raw=True)
     with tempfile.NamedTemporaryFile('w', suffix='.yaml', delete=False) as f:
         f.write(text)
     try:
@@ -108,7 +134,7 @@ def load(pairs, port_rate, frame_len, dmac, ports=None):
     finally:
         os.unlink(f.name)
 
-def run(pairs, seconds=10, port_rate=1e9, frame_len=256, settle=90, dmac=None, ports=None):
+def run(pairs, seconds=10, port_rate=1e9, frame_len=256, settle=90, dmac=None, ports=None, raw=False):
     """Send the flows of pairs, a list of (source host, destination host), and
     return what the tester counted for each, in that order.
 
@@ -119,22 +145,30 @@ def run(pairs, seconds=10, port_rate=1e9, frame_len=256, settle=90, dmac=None, p
     time for that check when it gets all a port can send. dmac(source host)
     names the router MAC a host sends to, the MAC of the bridge otherwise.
     frame_len is a length, or (first, last, step) for frames of every length
-    from first to last in turn.
+    from first to last in turn. raw flows have frames without the tester's
+    header, which may be shorter: all they tell is how many arrived, and lost is
+    then how many did not.
     ports gives the (source port, destination port) of each flow, None for
     the one a flow has otherwise, and 'tcp' after them for a flow that is not UDP."""
-    if len(pairs) > MAX_FLOWS:
-        sys.exit('%d flows, the tester has %d' % (len(pairs), MAX_FLOWS))
+    if len(pairs) + len(routed(pairs, raw)) > MAX_FLOWS:
+        sys.exit('%d flows, the tester has %d' % (len(pairs) + len(routed(pairs, raw)), MAX_FLOWS))
     if settle:
-        load(pairs, min(port_rate, SETTLE_RATE), frame_len, dmac, ports)
+        load(pairs, min(port_rate, SETTLE_RATE), frame_len, dmac, ports, raw)
         pw('test', 'start')
         end = time.time() + settle
         while time.time() < end and not forwarding([d for _, d in pairs]):
             time.sleep(3)
         pw('test', 'stop')
-    load(pairs, port_rate, frame_len, dmac, ports)
+    load(pairs, port_rate, frame_len, dmac, ports, raw)
     pw('test', 'run', '--duration', '%ds' % seconds)
     flows = {x['id']: x for x in json.loads(pw('flow', 'stats', '--json'))['flows']}
-    return [flows[i + 1] for i in range(len(pairs))]
+    stats = [flows[i + 1] for i in range(len(pairs))]
+    for n, i in enumerate(routed(pairs, raw)):
+        stats[i]['rx_frames'] = flows[len(pairs) + n + 1]['rx_frames']
+    if raw:
+        for s in stats:
+            s['lost'] = s['tx_frames'] - s['rx_frames']
+    return stats
 
 def passed(stat):
     """All of a flow arrived, once. A flow the CPU forwards loses most of its frames."""
@@ -144,7 +178,7 @@ def report(what, pairs, stats, quiet=False):
     """Print the verdict of a run and return the pairs that failed"""
     bad = [(p, s) for p, s in zip(pairs, stats) if not passed(s)]
     tx = sum(s['tx_frames'] for s in stats)
-    lat = [s['avg_latency'] for s in stats if s['rx_frames']]
+    lat = [s['avg_latency'] for s in stats if s['rx_frames'] and s.get('avg_latency')]
     print('%s: %s (%d flows, %d frames, %d lost, %d duplicate%s)' % (
         what, 'FAIL' if bad else 'ok', len(stats), tx, sum(s['lost'] for s in stats),
         sum(s['duplicate'] for s in stats),

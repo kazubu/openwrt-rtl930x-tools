@@ -52,11 +52,18 @@ answer nothing, so the tests give the switch static neighbours for them.
 | Script | What it checks |
 |---|---|
 | `rate.py` | IPv4 and IPv6 both ways between VLAN 100 and VLAN 200 at 9.5 Gbit/s per port: no frame lost, none forwarded by the CPU. The neighbours are there before the switch knows their MACs, so the routes have to turn to forwarding by themselves. |
-| `sizes.py` | The flows of `rate.py` with frames of one length after the other, those around the powers of two from 78 to 1518 bytes, and then of every length mixed: no frame lost. |
+| `sizes.py` | The flows of `rate.py` with frames of one length after the other: first the shortest there are, 64 bytes on the wire, then those around the powers of two from 78 to 1518 bytes, and then every length mixed. No frame lost. |
+| `l2.py` | The same between two hosts in one VLAN, which the switch bridges. Puts a VLAN for it into `/etc/config/network` and takes it out again; if it is stopped half way, the file it started from is `/etc/config/network.pre-l2test`. |
 | `acl.py --tester` | The cases of `acl.py`, with flows of the tester for probes: a rule must drop all of a flow or none of it. Only here the probes with TCP are sent, which show that a rule for one of TCP and UDP leaves the other alone. The one case that pings the router only checks its rows. |
 | `hosttable.py --tester` | `hosttable.py`, and flows through the first 64 routes while the others are added and while they are removed: no frame lost, none forwarded by the CPU, though entries move to make room. |
 | `churn.py` | Fills the prefix table nearly to its end and sends through routes all over it, while IPv6 routes and then IPv4 routes with a long prefix are added and removed over and over. Each of them moves other routes to another row. No frame may be lost, none forwarded by the CPU, and no /16 matched before a /24 inside it. |
 | `vlans.py` | Adds 100 VLANs to the switch and sends from each to the next: no frame lost. Then gives three VLAN devices a MAC of their own, sends again, and puts the MACs back. Checks that devices with the same MAC share a source MAC entry and that the tables are as before once the VLANs are gone. `--vlans 130` shows what happens past the 128 egress interfaces and the 511 prefix rows. |
+
+A frame of 64 bytes has no room for the sequence number and the time that the
+tester puts into the others, so for these it only counts: as many must arrive
+as were sent. It tells such flows apart by addresses, ports and VLAN, and a
+routed frame arrives in another VLAN, so `tester.py` adds a second flow for
+each that only counts what arrives there.
 
 `run-all.sh --tester` runs all of these, about a quarter of an hour.
 

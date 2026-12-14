@@ -8,6 +8,10 @@ those around the powers of two and both ends of what the tester sends, without
 the FCS. A flow asked for a frame shorter than it can have sends its shortest:
 78 bytes for IPv4 and 98 for IPv6.
 
+Before them come the shortest frames there are, 64 bytes on the wire for IPv4
+and 70 for IPv6. They have no room for the tester's header, so all that is
+known of them is how many arrived.
+
   sizes.py [--rate GBIT] [--seconds N] [length ...]"""
 import argparse, sys
 import tester
@@ -36,6 +40,10 @@ try:
     tester.neighbours(hosts)
     tester.run(pairs, seconds=2, port_rate=1e8)
     cpu = tester.cpu_forwarded()
+    if not args.lengths:
+        stats = tester.run(pairs, seconds=args.seconds, port_rate=args.rate * 1e9, frame_len=60, settle=0, raw=True)
+        if tester.report('64 bytes on the wire, 70 for IPv6, counted only', pairs, stats):
+            fail = 1
     for what, length in [('%d bytes' % l, l) for l in lengths] + \
                         ([] if args.lengths else [('%d to %d bytes mixed' % (SHORTEST, LONGEST), (SHORTEST, LONGEST, 1))]):
         stats = tester.run(pairs, seconds=args.seconds, port_rate=args.rate * 1e9, frame_len=length, settle=0)
