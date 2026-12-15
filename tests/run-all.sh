@@ -9,6 +9,7 @@ if [ "$1" = --tester ]; then
 	run ./sizes.py
 	run ./l2.py
 	run ./acl.py --tester
+	run ./exclusive.py
 	run ./hosttable.py --tester --v6 1200 --v4 200 --min-host 1200
 	run ./hosttable.py --tester --dense 96 --v6 280 --min-host 280
 	run ./churn.py
@@ -17,6 +18,7 @@ else
 	./netns.sh up || exit 1
 	run ./forward.sh
 	run ./acl.py
+	run ./exclusive.py
 	run ./hosttable.py --v6 1200 --v4 200 --min-host 1200
 	run ./hosttable.py --dense 96 --v6 280 --min-host 280
 	./netns.sh down
