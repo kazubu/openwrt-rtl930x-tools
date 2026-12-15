@@ -59,6 +59,7 @@ answer nothing, so the tests give the switch static neighbours for them.
 | `exclusive.py` | A port that limits its broadcast frames (`police pkts_rate` on the broadcast MAC) or samples its frames (`action sample`) and the ACL rules: the hardware takes no rule that could match a broadcast frame next to the limit, none at all next to the sampler, and the other way round, on the port, on the bridge and on a VLAN device. A rule on a VLAN device stands next to the limit. Needs no traffic; the sample cases need `kmod-sched-act-sample`. |
 | `churn.py` | Fills the prefix table nearly to its end and sends through routes all over it, while IPv6 routes and then IPv4 routes with a long prefix are added and removed over and over. Each of them moves other routes to another row. No frame may be lost, none forwarded by the CPU, and no /16 matched before a /24 inside it. |
 | `flap.py` | Sets a port of the switch down and up again under flows at the rate of the ports, each port in turn, for 2 seconds and for 20. The switch drops what it learned on the port. Five seconds after the link is back no frame may be lost, none forwarded by the CPU, and every route must forward. |
+| `moves.py` | A host in VLAN 200 comes back with another MAC while flows run at the rate of the ports, and then moves to the other port of the tester. The routes must go through the L2 entry of the new MAC and follow the host to its new port: no frame lost afterwards, none forwarded by the CPU. |
 | `alone.py` | Takes the second port of the tester out of the bridge and gives it VLAN 200 as a VLAN device of its own. Nothing learns a MAC on such a port, so the driver writes the L2 entry of the next hop itself: the test sends both ways at the rate of the ports, no frame lost, and checks that the entry is static. Then the port goes back into the bridge and the same flows must pass, through an entry the switch learned. |
 | `vlans.py` | Adds 100 VLANs to the switch and sends from each to the next: no frame lost. Then gives three VLAN devices a MAC of their own, sends again, and puts the MACs back. Checks that devices with the same MAC share a source MAC entry and that the tables are as before once the VLANs are gone. `--vlans 130` shows what happens past the 128 egress interfaces and the 511 prefix rows. |
 
@@ -73,5 +74,5 @@ VLAN out for the flows the switch routes (`match: { vlan: 0 }`).
 `vlans.py` appends to `/etc/config/network` of the switch and reloads the
 network, and puts the file back at the end. If it is stopped half way, the
 file it started from is `/etc/config/network.pre-vlantest`.
-`alone.py` changes the same file and puts it back; its copy is
-`/etc/config/network.pre-alonetest`.
+`alone.py` and `moves.py` change the same file and put it back; their copies
+are `/etc/config/network.pre-alonetest` and `.pre-movetest`.

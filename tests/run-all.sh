@@ -14,6 +14,7 @@ if [ "$1" = --tester ]; then
 	run ./hosttable.py --tester --dense 96 --v6 280 --min-host 280
 	run ./churn.py
 	run ./flap.py
+	run ./moves.py
 	run ./alone.py
 	run ./vlans.py
 else
