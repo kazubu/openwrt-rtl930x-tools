@@ -57,6 +57,7 @@ answer nothing, so the tests give the switch static neighbours for them.
 | `acl.py --tester` | The cases of `acl.py`, with flows of the tester for probes: a rule must drop all of a flow or none of it. Only here the probes with TCP are sent, which show that a rule for one of TCP and UDP leaves the other alone. The one case that pings the router only checks its rows. |
 | `hosttable.py --tester` | `hosttable.py`, and flows through the first 64 routes while the others are added and while they are removed: no frame lost, none forwarded by the CPU, though entries move to make room. |
 | `exclusive.py` | A port that limits its broadcast frames (`police pkts_rate` on the broadcast MAC) or samples its frames (`action sample`) and the ACL rules: the hardware takes no rule that could match a broadcast frame next to the limit, none at all next to the sampler, and the other way round, on the port, on the bridge and on a VLAN device. A rule on a VLAN device stands next to the limit. Needs no traffic; the sample cases need `kmod-sched-act-sample`. |
+| `aclfill.py` | Puts 700 drop rules on a port, each with a priority of its own, next to flows at the rate of the ports, one of which a rule drops. Then adds a rule with a priority before all of them: the driver takes every rule out and writes them back in order, and the test counts the frames that pass their rule meanwhile (about 13 ms of the flow). The flows without a rule must lose nothing, the rule must have counted what it dropped, and 1500 more rules than fit must be refused without harm. |
 | `churn.py` | Fills the prefix table nearly to its end and sends through routes all over it, while IPv6 routes and then IPv4 routes with a long prefix are added and removed over and over. Each of them moves other routes to another row. No frame may be lost, none forwarded by the CPU, and no /16 matched before a /24 inside it. |
 | `exceptions.py` | Next to flows at the rate of the ports, sends frames the ASIC must not route itself: with a TTL or hop limit of 1 or 0, to an address of the switch, and to an address no host has. All of them go to the CPU, far more than it can take. None may arrive, the kernel must answer a TTL of 1 with "time exceeded", the routed flows must lose no frame and the switch must still answer. Frames with a TTL of 2 must all arrive. |
 | `flap.py` | Sets a port of the switch down and up again under flows at the rate of the ports, each port in turn, for 2 seconds and for 20. The switch drops what it learned on the port. Five seconds after the link is back no frame may be lost, none forwarded by the CPU, and every route must forward. |
@@ -70,7 +71,7 @@ as were sent. It tells such flows apart by addresses, ports and VLAN, and a
 routed frame arrives in another VLAN, so `tester.py` has the tester leave the
 VLAN out for the flows the switch routes (`match: { vlan: 0 }`).
 
-`run-all.sh --tester` runs all of these, about a quarter of an hour.
+`run-all.sh --tester` runs all of these, about half an hour.
 
 `vlans.py` appends to `/etc/config/network` of the switch and reloads the
 network, and puts the file back at the end. If it is stopped half way, the
