@@ -62,8 +62,8 @@ answer nothing, so the tests give the switch static neighbours for them.
 A frame of 64 bytes has no room for the sequence number and the time that the
 tester puts into the others, so for these it only counts: as many must arrive
 as were sent. It tells such flows apart by addresses, ports and VLAN, and a
-routed frame arrives in another VLAN, so `tester.py` adds a second flow for
-each that only counts what arrives there.
+routed frame arrives in another VLAN, so `tester.py` has the tester leave the
+VLAN out for the flows the switch routes (`match: { vlan: 0 }`).
 
 `run-all.sh --tester` runs all of these, about a quarter of an hour.
 

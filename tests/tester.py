@@ -74,9 +74,10 @@ def flow_yaml(fid, src, dst, dmac, rate, frame_len, sport=None, dport=None, l4='
     length = ('frame_len: %d' % frame_len if isinstance(frame_len, int) else
               'frame_len_min: %d, frame_len_max: %d, frame_len_step: %d' % frame_len)
     # A frame with the tester's own header has a sequence number and a time in it, and is
-    # no shorter than 78 bytes. One without is counted by its addresses and ports, no more.
+    # no shorter than 78 bytes. One without is counted by its addresses and ports, no more,
+    # and by its VLAN unless the switch routes it into another.
     if raw:
-        measure = ('    classify: header\n'
+        measure = ('    classify: header\n' + ('    match: { vlan: 0 }\n' if src.vlan != dst.vlan else '') +
                    '    traffic: { %s, rate_bps: %d, payload: "increment", frame_template: raw }\n')
     else:
         measure = ('    traffic: { %s, rate_bps: %d, payload: "increment", insert_sequence: true, insert_timestamp: true }\n'
@@ -100,16 +101,6 @@ def forwarding(hosts):
             fwd.add(ipaddress.ip_address(f[9].split('/')[0]))
     return all(ipaddress.ip_address(h.addr) in fwd for h in hosts)
 
-class Counter:
-    """What stands in for the source of a raw flow that the switch routes, see load()"""
-    mac = '02:a5:02:fe:00:01'
-    def __init__(self, src, dst):
-        self.port, self.vlan, self.addr = dst.port, dst.vlan, src.addr
-
-def routed(pairs, raw):
-    """The pairs, by their place, whose raw flows need another flow to count them"""
-    return [i for i, (s, d) in enumerate(pairs) if raw and s.vlan != d.vlan]
-
 def load(pairs, port_rate, frame_len, dmac, ports=None, raw=False):
     bridge_mac = switch_mac()
     per_port = [sum(1 for s, _ in pairs if s.port == p) for p in (0, 1)]
@@ -117,16 +108,6 @@ def load(pairs, port_rate, frame_len, dmac, ports=None, raw=False):
         flow_yaml(i + 1, s, d, dmac(s) if dmac else bridge_mac, int(port_rate / per_port[s.port]), frame_len,
                   *(ports[i] if ports else ()), raw=raw)
         for i, (s, d) in enumerate(pairs))
-    # The tester tells raw flows apart by their addresses, their ports and their VLAN, and a
-    # frame that was routed has another VLAN. A second flow with the VLAN it arrives in counts
-    # it. That flow sends too, as every flow does: a frame a second, to a MAC nobody has, out
-    # of the port it would arrive on, so none of its own comes back.
-    shortest = frame_len if isinstance(frame_len, int) else frame_len[0]
-    for n, i in enumerate(routed(pairs, raw)):
-        s, d = pairs[i]
-        sport, dport = (ports[i] if ports else (None, None))[:2]
-        text += flow_yaml(len(pairs) + n + 1, Counter(s, d), d, '02:a5:02:fe:00:02', shortest * 8, frame_len,
-                          sport, dport or 20000 + i + 1, *(ports[i][2:] if ports else ()), raw=True)
     with tempfile.NamedTemporaryFile('w', suffix='.yaml', delete=False) as f:
         f.write(text)
     try:
@@ -150,8 +131,8 @@ def run(pairs, seconds=10, port_rate=1e9, frame_len=256, settle=90, dmac=None, p
     then how many did not.
     ports gives the (source port, destination port) of each flow, None for
     the one a flow has otherwise, and 'tcp' after them for a flow that is not UDP."""
-    if len(pairs) + len(routed(pairs, raw)) > MAX_FLOWS:
-        sys.exit('%d flows, the tester has %d' % (len(pairs) + len(routed(pairs, raw)), MAX_FLOWS))
+    if len(pairs) > MAX_FLOWS:
+        sys.exit('%d flows, the tester has %d' % (len(pairs), MAX_FLOWS))
     if settle:
         load(pairs, min(port_rate, SETTLE_RATE), frame_len, dmac, ports, raw)
         pw('test', 'start')
@@ -163,8 +144,6 @@ def run(pairs, seconds=10, port_rate=1e9, frame_len=256, settle=90, dmac=None, p
     pw('test', 'run', '--duration', '%ds' % seconds)
     flows = {x['id']: x for x in json.loads(pw('flow', 'stats', '--json'))['flows']}
     stats = [flows[i + 1] for i in range(len(pairs))]
-    for n, i in enumerate(routed(pairs, raw)):
-        stats[i]['rx_frames'] = flows[len(pairs) + n + 1]['rx_frames']
     if raw:
         for s in stats:
             s['lost'] = s['tx_frames'] - s['rx_frames']
