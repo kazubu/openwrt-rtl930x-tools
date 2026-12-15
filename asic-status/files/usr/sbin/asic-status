@@ -11,7 +11,7 @@ const PATHS = {
 	macs:     DBG + '/realtek_otto_l3/router_macs',
 	clear:    DBG + '/realtek_otto_l3/clear_route_hits',
 	fdb:      DBG + '/realtek_otto_fdb/fdb',
-	vlans:    DBG + '/rtl838x/vlan_table',
+	vlans:    DBG + '/realtek_otto_vlan/vlans',
 	drops:    DBG + '/realtek_otto_stats/drop_counters',
 	acl:      DBG + '/realtek_otto_acl/rules',
 	l3use:    DBG + '/realtek_otto_l3/usage',
