@@ -33,6 +33,8 @@ def switch_mac(vlan=None):
 class Host:
     """A host in a VLAN behind a port of the tester. The switch gets a static
     neighbour for it, as nothing answers for the address."""
+    ttl = 64	# of the frames it sends, the hop limit for IPv6
+
     def __init__(self, port, vlan, addr, n):
         self.port, self.vlan, self.addr, self.mac = port, vlan, addr, host_mac(port, n)
         self.dev = '%s.%d' % (BRIDGE, vlan)
@@ -70,7 +72,7 @@ def usage():
 
 def flow_yaml(fid, src, dst, dmac, rate, frame_len, sport=None, dport=None, l4='udp', raw=False):
     v6 = ':' in src.addr
-    ip = ('ipv6: { src: "%s", dst: "%s", hop_limit: 64 }' if v6 else 'ipv4: { src: "%s", dst: "%s", ttl: 64 }')
+    ip = ('ipv6: { src: "%%s", dst: "%%s", hop_limit: %d }' if v6 else 'ipv4: { src: "%%s", dst: "%%s", ttl: %d }') % src.ttl
     length = ('frame_len: %d' % frame_len if isinstance(frame_len, int) else
               'frame_len_min: %d, frame_len_max: %d, frame_len_step: %d' % frame_len)
     # A frame with the tester's own header has a sequence number and a time in it, and is
